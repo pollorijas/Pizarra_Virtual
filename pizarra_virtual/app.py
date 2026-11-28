@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import uuid
+from datetime import datetime
 
 from PySide6.QtCore import (
     QBuffer, QEvent, QIODevice, QObject, QPointF, QRectF, QSettings, QStandardPaths, Qt, QTimer, Signal,
@@ -140,6 +141,7 @@ class Controller(QObject):
         app.screenRemoved.connect(self._remove_screen)
         app.installEventFilter(self)  # teclado para la herramienta Texto
         app.aboutToQuit.connect(self._on_about_to_quit)
+        app.commitDataRequest.connect(self._on_commit_data)  # Windows se apaga o se cierra la sesión
         self.state_changed.connect(self.toolbar.sync)
 
     # ================================================================== arranque / salida
@@ -158,6 +160,12 @@ class Controller(QObject):
             if failed:
                 msg += "\nNo se pudieron registrar: " + ", ".join(failed) + " (en uso por otra app)."
             self.notify("Pizarra Virtual activa", msg)
+        recovered = self.settings.value("recovered_session")
+        if recovered:
+            self.settings.remove("recovered_session")
+            if os.path.isfile(str(recovered)):
+                self.notify("Se recuperaron cambios sin guardar",
+                            f"Al cerrarse Windows se guardaron en:\n{recovered}\n(Ábrelo con Ctrl+O)")
 
     def quit(self) -> None:
         self._finish_all()
@@ -193,10 +201,38 @@ class Controller(QObject):
         # El programa termina por otra vía (p. ej. al cerrar la sesión de Windows)
         if not self._shutting_down:
             try:
+                self.save_recovery()
                 self.toolbar.save_position()
                 self._save_settings()
             finally:
                 self.shutdown()
+
+    def _on_commit_data(self, _manager=None) -> None:
+        """Windows va a cerrar la sesión o apagarse: no hay tiempo de preguntar, así que lo que no
+        se guardó se guarda en una copia aparte (nunca encima del archivo de la sesión)."""
+        try:
+            self.save_recovery()
+            self._save_settings()
+        except Exception:  # pragma: no cover
+            log.exception("No se pudo guardar al cerrar la sesión de Windows")
+
+    def save_recovery(self) -> str | None:
+        """Guarda los cambios sin guardar en «Documentos\\Pizarra Virtual\\Recuperada …» y lo
+        avisa al volver a abrir el programa."""
+        self._finish_all()
+        if not self.dirty or not any(pg.has_content() for pg in self.pages):
+            return None
+        name = "Recuperada " + datetime.now().strftime("%Y-%m-%d %H-%M-%S") + session.FILE_EXTENSION
+        try:
+            path = session.save_session(os.path.join(documents_dir(), name), self.pages, self.screen_keys())
+        except OSError:
+            log.exception("No se pudo guardar la copia de recuperación")
+            return None
+        self.dirty = False
+        self.settings.setValue("recovered_session", path)
+        self.settings.sync()
+        log.info("Cambios sin guardar copiados en %s", path)
+        return path
 
     def shutdown(self) -> None:
         """Libera atajos, temporizadores y ventanas (al salir; también lo usan las pruebas)."""
@@ -234,7 +270,17 @@ class Controller(QObject):
             (MOD_CONTROL | MOD_ALT, VK_K, "Ctrl+Alt+K", self.toggle_show_keys),
             (MOD_CONTROL | MOD_ALT, VK_R, "Ctrl+Alt+R", lambda: self.start_crop()),
         ]
-        return [label for mods, vk, label, fn in combos if not self.hotkeys.register(mods, vk, fn)]
+        return [label for mods, vk, label, fn in combos
+                if not self.hotkeys.register(mods, vk, self._guarded_hotkey(fn))]
+
+    def _guarded_hotkey(self, fn):
+        """Los atajos globales no actúan con un cuadro de diálogo abierto (guardar, color…) ni
+        mientras se toma una captura: dejarían la pantalla congelada o la barra en la captura."""
+        def run():
+            if self._shutting_down or self._capturing or QApplication.activeModalWidget() is not None:
+                return
+            fn()
+        return run
 
     # ================================================================== pantallas
 
@@ -561,8 +607,13 @@ class Controller(QObject):
         # Cambiar el modo de entrada puede reordenar las ventanas «siempre encima» y dejar
         # la barra debajo de la hoja: se vuelve a subir ahora y tras procesar ese cambio.
         self._raise_toolbar(activate=on)
-        QTimer.singleShot(0, self._keep_toolbar_on_top)
         self._changed(repaint=True)
+
+    def _ensure_toolbar_active(self) -> None:
+        """Tras ocultar la barra (captura, zoom, recorte) Windows puede dar el foco a otra
+        aplicación y negar que se recupere: Esc y lo que se escribe irían a esa otra ventana."""
+        if not self._shutting_down and self.toolbar.isVisible() and self.drawing:
+            winutil.bring_to_foreground(int(self.toolbar.winId()))
 
     def _keep_toolbar_on_top(self) -> None:
         if not self._shutting_down and self.toolbar.isVisible():
@@ -889,14 +940,14 @@ class Controller(QObject):
 
     def start_zoom(self) -> None:
         """Congela la pantalla bajo el cursor y la muestra ampliada para señalar detalles."""
-        if self._capturing:
+        if self._capturing or self.crop_active:  # (durante un recorte, Z no hace nada)
             return
         screen = self.current_screen()
         ov = self.overlay_for_screen(screen)
         if ov is None:
             return
-        self._capturing = True
         self._finish_all()
+        self._capturing = True  # (después: si lo anterior fallara, no quedaría bloqueado para siempre)
         anchor = QPointF(ov.mapFromGlobal(QCursor.pos()))
         toolbar_visible = self.toolbar.isVisible()
         self.toolbar.hide()
@@ -944,8 +995,8 @@ class Controller(QObject):
         ov = self.overlay_for_screen(screen)
         if ov is None:
             return
-        self._capturing = True
         self._finish_all()
+        self._capturing = True
         restore = {"drawing": self.drawing, "visible": self.visible, "to_board": to_board}
         if ov.zoom_active:  # se recorta lo que se ve ampliado
             shot = ov.render_view(with_drawing)
@@ -1028,6 +1079,7 @@ class Controller(QObject):
             item = ImageItem(bytes(buf.data()), rect.x(), rect.y(), rect.width(), rect.height())
             self.push(ov.key, item)
             ov.apply_item(item)
+            self.set_drawing(True)  # queda en «Dibujando» (para moverla), con la barra encima
             self.set_tool(Tool.SELECT)
             ov.set_selection([item.uid])
             self.notify("Zona pegada en la pizarra", "Arrástrala para moverla; la esquina cambia su tamaño.")
@@ -1065,6 +1117,10 @@ class Controller(QObject):
             self.timer_window.raise_()
         if activate:
             self.toolbar.activateWindow()
+            QTimer.singleShot(0, self._ensure_toolbar_active)
+        # Windows puede reordenar las ventanas «siempre encima» al procesar un cambio de modo de
+        # la pizarra (mostrarla, zoom, recorte): se vuelve a subir la barra después.
+        QTimer.singleShot(0, self._keep_toolbar_on_top)
 
     # ================================================================== páginas e historial
 
@@ -1221,11 +1277,25 @@ class Controller(QObject):
         if not self.delete_selection():
             self.clear_all()
 
+    def _shown(self, key: str | None) -> bool:
+        """¿Se ve en alguna pantalla conectada? (None = en todas, p. ej. «Borrar todo»)"""
+        return key is None or key in self.overlays
+
+    def _last_shown_index(self) -> int:
+        """Índice en el historial de lo último que se ve. Lo de una pantalla desconectada se queda
+        donde está (vuelve a verse al reconectarla) y deshacer no lo cuenta: si no, Ctrl+Z
+        parecería no hacer nada."""
+        for i in range(len(self.history) - 1, -1, -1):
+            if self._shown(self.history[i][0]):
+                return i
+        return -1
+
     def undo(self) -> None:
         self._finish_all()
-        if not self.history:
+        i = self._last_shown_index()
+        if i < 0:
             return
-        key, item = self.history.pop()
+        key, item = self.history.pop(i)
         self.redo_stack.append((key, item))
         self.dirty = True
         self._rebuild(key)
@@ -1237,12 +1307,14 @@ class Controller(QObject):
         if not self.redo_stack:
             return
         key, item = self.redo_stack.pop()
-        self.history.append((key, item))
+        self.history.insert(self._last_shown_index() + 1, (key, item))  # donde estaba
         self.dirty = True
         if self.tool == Tool.STAMP:
             self._changed(cursor=True)
-        if isinstance(item, (TextEditItem, TransformItem, DeleteItem, DuplicateItem)):
-            # Cambian elementos ya dibujados (editar, mover, eliminar, duplicar): hay que redibujar
+        if isinstance(item, (TextEditItem, TransformItem, DeleteItem, DuplicateItem)) or \
+                self.history[-1][1] is not item:
+            # Cambian elementos ya dibujados (editar, mover, eliminar, duplicar) o no quedó al final
+            # (hay dibujos de una pantalla desconectada después): hay que redibujar
             self._rebuild(key)
             return
         for k, ov in self.overlays.items():
@@ -1453,8 +1525,8 @@ class Controller(QObject):
         """Oculta la pizarra, captura la pantalla y guarda el PNG en «Capturas Pizarra»."""
         if self._capturing:
             return
-        self._capturing = True
         self._finish_all()
+        self._capturing = True
         screens = list(QGuiApplication.screens()) if all_screens else [self.current_screen()]
         restore = (self.visible, self.toolbar.isVisible())
         self.toolbar.hide()
@@ -1623,51 +1695,85 @@ class Controller(QObject):
     # ================================================================== ajustes
 
     def _load_settings(self) -> None:
+        """Lee los ajustes guardados. Cada uno por separado: si uno está dañado (p. ej. al volver a
+        una versión anterior) solo ese vuelve a su valor por defecto."""
         s = self.settings
-        try:
+
+        def flag(key: str) -> bool:
+            return str(s.value(key, "false")).lower() == "true"
+
+        def tool():
             self.tool = Tool(s.value("tool", self.tool.value))
             if self.tool == Tool.LASER:
                 self.tool = Tool.BRUSH  # al arrancar no se oculta el cursor
+
+        def brush():
             self.brush_type = BrushType(s.value("brush", self.brush_type.value))
+
+        def color():
             col = QColor(str(s.value("color", DEFAULT_COLOR)))
             if col.isValid():
                 self.color = col
-            for key, store in (("sizes", self.sizes), ("opacities", self.opacities)):
-                raw = s.value(key)
-                if raw:
-                    for k, v in json.loads(str(raw)).items():
-                        if k in Tool._value2member_map_:
-                            spec = TOOL_SPECS[Tool(k)]
-                            lo, hi = (spec.min_size, spec.max_size) if key == "sizes" else (5, 100)
+
+        def amounts(key, store):
+            raw = s.value(key)
+            if raw:
+                for k, v in json.loads(str(raw)).items():
+                    if k in Tool._value2member_map_:
+                        spec = TOOL_SPECS[Tool(k)]
+                        lo, hi = (spec.min_size, spec.max_size) if key == "sizes" else (5, 100)
+                        try:
                             store[Tool(k)] = max(lo, min(hi, int(v)))
-            self.fill_shapes = str(s.value("fill", "false")).lower() == "true"
-            self.text_bold = str(s.value("text_bold", "false")).lower() == "true"
-            self.recognize_shapes = str(s.value("recognize_shapes", "false")).lower() == "true"
+                        except (TypeError, ValueError):
+                            pass
+
+        def flags():
+            self.fill_shapes = flag("fill")
+            self.text_bold = flag("text_bold")
+            self.recognize_shapes = flag("recognize_shapes")
+
+        def stamp():
             kind = str(s.value("stamp_kind", "check"))
             self.stamp_kind = kind if kind in STAMPS else "check"
-            extra = str(s.value("extra_shape", Tool.HEXAGON.value))
-            self.extra_shape = Tool(extra) if extra in Tool._value2member_map_ and Tool(extra) in EXTRA_SHAPES \
+
+        def extra():
+            value = str(s.value("extra_shape", Tool.HEXAGON.value))
+            self.extra_shape = Tool(value) if value in Tool._value2member_map_ and Tool(value) in EXTRA_SHAPES \
                 else Tool.HEXAGON
+
+        def page():
             bg = str(s.value("background", "transparent"))
             self.page.background = bg if bg in BACKGROUNDS else "transparent"
             pat = str(s.value("pattern", "none"))
             self.page.pattern = pat if pat in PATTERNS else "none"
+
+        def spotlight():
             self.spotlight_radius = max(SPOTLIGHT_MIN, min(SPOTLIGHT_MAX, int(s.value("spotlight_radius",
                                                                                     SPOTLIGHT_DEFAULT))))
+
+        def choices():
             shape = str(s.value("spotlight_shape", "circle"))
             self.spotlight_shape = shape if shape in SPOTLIGHT_SHAPES else "circle"
             note = str(s.value("note_color", "yellow"))
             self.note_color = note if note in NOTE_COLORS else "yellow"
             side = str(s.value("curtain_side", "top"))
             self.curtain_side = side if side in CURTAIN_SIDES else "top"
+
+        def modes():
             basic = s.value("basic_toolbar")
             if basic is not None:  # si nunca se eligió, depende del alto de la pantalla
                 self.basic_toolbar = str(basic).lower() == "true"
             touch = s.value("touch_mode")
             if touch is not None:  # si nunca se eligió, depende de si hay pantalla táctil
                 self.touch_mode = str(touch).lower() == "true"
-        except Exception:  # ajustes corruptos: se usan los valores por defecto
-            log.exception("Ajustes no válidos; se usan los valores por defecto")
+
+        for step in (tool, brush, color, lambda: amounts("sizes", self.sizes),
+                     lambda: amounts("opacities", self.opacities), flags, stamp, extra, page, spotlight,
+                     choices, modes):
+            try:
+                step()
+            except Exception:  # ajuste dañado: se queda el valor por defecto
+                log.exception("Ajuste no válido; se usa su valor por defecto")
 
     def _save_settings(self) -> None:
         s = self.settings

@@ -1,4 +1,4 @@
-"""Captura de pantalla y guardado en %USERPROFILE%\\Pictures\\Capturas Pizarra."""
+"""Captura de pantalla y guardado en la carpeta Imágenes del usuario (\\Capturas Pizarra)."""
 from __future__ import annotations
 
 import os
@@ -7,13 +7,26 @@ from datetime import datetime
 from PySide6.QtCore import QPointF, QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter, QScreen
 
+from . import winutil
+
 CAPTURES_FOLDER_NAME = "Capturas Pizarra"
 
 
-def captures_dir() -> str:
-    """Carpeta de capturas: %USERPROFILE%\\Pictures\\Capturas Pizarra (la crea si no existe)."""
+def pictures_dir() -> str:
+    """La carpeta Imágenes del usuario, también si Windows la movió (p. ej. a OneDrive)."""
     base = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-    path = os.path.join(base, "Pictures", CAPTURES_FOLDER_NAME)
+    real_profile = winutil.known_folder(winutil.FOLDERID_PROFILE)
+    pictures = winutil.known_folder(winutil.FOLDERID_PICTURES)
+    # (si USERPROFILE apunta a otro sitio, p. ej. en las pruebas, se respeta)
+    if pictures and real_profile and os.path.normcase(os.path.normpath(real_profile)) == \
+            os.path.normcase(os.path.normpath(base)):
+        return pictures
+    return os.path.join(base, "Pictures")
+
+
+def captures_dir() -> str:
+    """Carpeta de capturas: Imágenes\\Capturas Pizarra (la crea si no existe)."""
+    path = os.path.join(pictures_dir(), CAPTURES_FOLDER_NAME)
     os.makedirs(path, exist_ok=True)
     return path
 

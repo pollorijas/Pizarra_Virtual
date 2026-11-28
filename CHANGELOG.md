@@ -9,6 +9,37 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
+## [Sin publicar]
+
+### Corregido (errores menores de la auditoría)
+- **Ajustes**: un ajuste dañado (p. ej. al volver a una versión anterior) ya no hace perder todos los
+  demás; solo ese vuelve a su valor por defecto.
+- **Estados atascados** al ocultar la pizarra, pasar a «Ratón libre» o empezar un recorte con algo
+  pulsado: la pluma o el dedo ya no dejan el ratón ignorado, el láser se desvanece, la cortina no
+  reaparece al quitarla a mitad de arrastre y una selección a medio mover vuelve a su sitio.
+- **Zoom**: el desplazamiento con el botón derecho ya no queda enganchado si se suelta mientras se usa
+  la pluma; **Z** durante un recorte no hace nada.
+- **Botón lateral de la pluma**: ya no dibuja; cancela lo que se está haciendo o desplaza el zoom, como
+  el botón derecho del ratón.
+- **Rueda** durante un recorte: ya no gira instrumentos ni cambia el grosor.
+- **Atajos globales** (Ctrl+Alt+…): no actúan con un cuadro de diálogo abierto ni durante una captura.
+- **Recortar y pegar en la pizarra**: pasa a «Dibujando» como corresponde, con la barra encima.
+- Si falla el inicio de una captura, zoom o recorte, las siguientes ya no quedan bloqueadas.
+- La barra se vuelve a poner encima de la pizarra tras mostrarla, hacer zoom o recortar, y recupera el
+  foco tras una captura (Esc y el texto ya no van a otra aplicación).
+- **Cambio de resolución o escala** (p. ej. al conectar un proyector) mientras se escribe: el texto se
+  conserva.
+- **Monitor desconectado**: deshacer ya no «hace nada» quitando dibujos de la pantalla que no está
+  (se conservan y vuelven a verse al reconectarla).
+- **Capturas**: se guardan en la carpeta Imágenes real, también si Windows la movió a OneDrive.
+- **Abrir el programa dos veces**: el aviso «ya se está ejecutando» aparece encima de todo y se cierra
+  solo; el segundo proceso nunca queda abierto.
+- **Mostrar teclas**: ya no muestra Alt + números del teclado numérico (códigos de caracteres).
+- **Cerrar sesión o apagar Windows** con cambios sin guardar: se guardan en «Documentos\Pizarra
+  Virtual\Recuperada …» y se avisa al volver a abrir el programa.
+- **Casos raros**: una sesión con números no válidos se rechaza en vez de congelar el programa; la
+  memoria de imágenes pegadas tiene un límite; los acentos apilados ya no dejan restos al dibujarse.
+
 ## [1.5.3] - 2026-11-26
 
 ### Añadido

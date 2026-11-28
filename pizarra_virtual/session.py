@@ -198,7 +198,26 @@ def load_session(path: str, current_screens: list[str]) -> list[Page]:
         raw = f.read()
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
-    return session_from_dict(json.loads(raw.decode("utf-8")), current_screens)
+    return session_from_dict(json.loads(raw.decode("utf-8"), parse_constant=_reject_constant,
+                                        parse_float=_finite_float, parse_int=_sane_int), current_screens)
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"La sesión contiene un valor no válido ({name}).")
+
+
+def _finite_float(text: str) -> float:
+    """Un número no finito (p. ej. 1e999) dejaría la pizarra dibujando sin fin."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("La sesión contiene un número no válido.")
+    return value
+
+
+def _sane_int(text: str) -> int:
+    if len(text.lstrip("-")) > 15:  # (convertido a decimal sería infinito o absurdo)
+        raise ValueError("La sesión contiene un número no válido.")
+    return int(text)
 
 
 # ---------------------------------------------------------------------- imágenes y PDF

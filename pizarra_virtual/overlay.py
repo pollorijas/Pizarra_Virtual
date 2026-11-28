@@ -177,6 +177,7 @@ class Overlay(QWidget):
         self._text_drag: tuple[QPointF, float, float] | None = None  # (inicio, x, y) al arrastrar un texto
         self._state: render.StrokeState | None = None
         self._tablet_active = False
+        self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
         self._touch: dict | None = None
         self._last_touch_ms = -1e9
@@ -252,7 +253,7 @@ class Overlay(QWidget):
         dpr = self.devicePixelRatioF() or 1.0
         need = QSize(max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr)))
         if self.canvas.isNull() or self.canvas.size() != need or abs(self._dpr - dpr) > 1e-6:
-            self.cancel_current()
+            self.finish_current()  # (cambio de resolución o escala: lo que se escribía no se pierde)
             self._dpr = dpr
             self.canvas = _new_image(need, dpr)
             self.layer = _new_image(need, dpr)
@@ -288,6 +289,33 @@ class Overlay(QWidget):
         self._ensure_buffers()
         self.apply_input_mode()
 
+    def hideEvent(self, ev):  # noqa: N802
+        self.reset_input()  # oculta, ya no llegará el «soltar» de lo que estuviera pulsado
+        super().hideEvent(ev)
+
+    def reset_input(self) -> None:
+        """Olvida pulsaciones a medias (pluma, dedos, arrastres) cuyo «soltar» puede no llegar
+        nunca: al ocultar la pizarra, pasar a «Ratón libre» o empezar un recorte. Si no, la
+        pizarra seguiría ignorando el ratón, moviendo la cortina o alargando el láser."""
+        self._tablet_active = False
+        self._tablet_btn = None
+        self._touch_active = False
+        self._touch = None
+        self._curtain_drag = None
+        self._crop_from = None
+        self._laser_release()  # el trazo del láser se desvanece como al soltar
+        if self._pan_from is not None:
+            self._pan_from = None
+            if not self.crop_active:
+                self.ctrl.refresh_cursor(self)
+        if self._sel_mode is not None:  # selección a medio mover: vuelve a su sitio
+            self._sel_mode = None
+            self._lasso = []
+            if self._sel_img is not None:
+                self._sel_img = None
+                self.rebuild()
+            self.update()
+
     # ------------------------------------------------------------------ modo de entrada
 
     def apply_input_mode(self) -> None:
@@ -303,6 +331,7 @@ class Overlay(QWidget):
         if passthrough:
             self.finish_current()
             self.end_zoom()
+            self.reset_input()
         self.ctrl.refresh_cursor(self)
         self.update()
 
@@ -378,6 +407,7 @@ class Overlay(QWidget):
     def start_crop(self, screenshot: QImage) -> None:
         """Muestra ``screenshot`` (la pantalla congelada) para elegir la zona que se recorta."""
         self.finish_current()
+        self.reset_input()
         self._crop_img = screenshot
         self._crop_from = None
         self._crop_rect = QRectF()
@@ -884,6 +914,8 @@ class Overlay(QWidget):
         if side is not None:
             self.curtain_side = side
         self.curtain = None if revealed is None else max(0.0, min(self._curtain_extent(), float(revealed)))
+        if revealed is None:
+            self._curtain_drag = None  # (quitada a mitad de arrastre: no debe reaparecer)
         self.update()
 
     def move_curtain_edge(self, coord: float) -> None:
@@ -1216,6 +1248,7 @@ class Overlay(QWidget):
 
     def finish_current(self) -> None:
         """Confirma el trazo, figura o texto en curso y lo añade al historial."""
+        self._laser_release()
         if self._inst is not None:
             if self._inst.dragging == "draw" and abs(self._inst.sweep) < 0.5 and self._stroke is not None:
                 # Clic en la punta del lápiz sin girarla: no queda un punto suelto en el dibujo
@@ -1702,29 +1735,41 @@ class Overlay(QWidget):
             self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
+    def _pan_to(self, view: QPointF) -> None:
+        start, tl = self._pan_from
+        delta = view - start
+        self._zoom_tl = QPointF(tl.x() - delta.x() / self._zoom, tl.y() - delta.y() / self._zoom)
+        self._clamp_zoom()
+        self.update()
+
+    def _end_pan(self) -> None:
+        if self._pan_from is not None:
+            self._pan_from = None
+            self.ctrl.refresh_cursor(self)
+
     def mouseMoveEvent(self, e):  # noqa: N802
         if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
             return
         view = e.position()
+        if self._pan_from is not None and not e.buttons() & (Qt.MouseButton.RightButton
+                                                             | Qt.MouseButton.MiddleButton):
+            self._end_pan()  # se soltó el botón sin que llegara el aviso (p. ej. con la pluma)
         if self._pan_from is not None:
-            start, tl = self._pan_from
-            delta = view - start
-            self._zoom_tl = QPointF(tl.x() - delta.x() / self._zoom, tl.y() - delta.y() / self._zoom)
-            self._clamp_zoom()
-            self.update()
+            self._pan_to(view)
         elif (self.crop_active or self._curtain_drag is not None or self._laser is not None
               or self._inst is not None or e.buttons() & Qt.MouseButton.LeftButton):
             self._pointer_move(view, e.timestamp(), e.modifiers())
 
     def mouseReleaseEvent(self, e):  # noqa: N802
+        btn = e.button()
+        if btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self._pan_from is not None \
+                and self._tablet_btn is None:
+            self._end_pan()  # (siempre, aunque se esté usando la pluma o el dedo a la vez)
+            return
         if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
             return
-        btn = e.button()
         if btn == Qt.MouseButton.LeftButton:
             self._pointer_release(e.position(), e.timestamp(), e.modifiers())
-        elif btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self._pan_from is not None:
-            self._pan_from = None
-            self.ctrl.refresh_cursor(self)
 
     def tabletEvent(self, e):  # noqa: N802
         """Lápiz de tableta / Windows Ink: usa la presión real si el dispositivo la ofrece."""
@@ -1735,6 +1780,28 @@ class Overlay(QWidget):
         pos = self.to_canvas(view)
         t = e.type()
         laser = self.ctrl.tool == Tool.LASER and self.ctrl.drawing
+        if t == QEvent.Type.TabletPress and e.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            # Botón lateral de la pluma: como el botón derecho del ratón (cancelar, mover el zoom)
+            self._tablet_active = True
+            self._tablet_btn = e.button()
+            if self.crop_active:
+                self.ctrl.crop_finished(self, None)
+            elif self.busy:
+                self.cancel_current()
+            elif self.zoom_active:
+                self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            e.accept()
+            return
+        if self._tablet_btn is not None:
+            if t == QEvent.Type.TabletMove and self._pan_from is not None:
+                self._pan_to(view)
+            elif t == QEvent.Type.TabletRelease:
+                self._tablet_btn = None
+                self._tablet_active = False
+                self._end_pan()
+            e.accept()
+            return
         if self.crop_active:
             if t == QEvent.Type.TabletPress:
                 self._tablet_active = True
@@ -1901,6 +1968,9 @@ class Overlay(QWidget):
     def wheelEvent(self, e):  # noqa: N802
         d = e.angleDelta().y() or e.angleDelta().x()
         if not d:
+            return
+        if self.crop_active:  # pantalla congelada: la rueda no cambia nada que no se ve
+            e.accept()
             return
         step = 1 if d > 0 else -1
         mods = e.modifiers()

@@ -126,3 +126,66 @@ def open_folder(path: str) -> None:
 
     if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):  # pragma: no cover
         subprocess.Popen(["xdg-open", path])  # noqa: S603,S607
+
+
+# Carpetas conocidas de Windows (respetan la redirección, p. ej. «Imágenes» en OneDrive)
+FOLDERID_PICTURES = "{33E28130-4E1E-4676-835A-98395C3BC3BB}"
+FOLDERID_PROFILE = "{5E6C858F-0E22-4760-9AFE-EA3317B67173}"
+
+
+def known_folder(folder_id: str) -> str | None:
+    """Ruta real de una carpeta conocida de Windows (None si no se puede obtener)."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                        ("Data4", ctypes.c_ubyte * 8)]
+
+        guid = GUID()
+        if ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(folder_id), ctypes.byref(guid)) != 0:
+            return None
+        out = ctypes.c_wchar_p()
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                                 ctypes.POINTER(ctypes.c_wchar_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
+            return None
+        try:
+            return out.value or None
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(out)
+    except Exception:  # pragma: no cover
+        log.exception("No se pudo obtener la carpeta conocida %s", folder_id)
+        return None
+
+
+def bring_to_foreground(hwnd: int) -> bool:
+    """Activa la ventana aunque Windows haya pasado el foco a otra aplicación (p. ej. al ocultar
+    la barra durante una captura). No hace nada si la ventana activa ya es de este programa.
+    Devuelve True si tuvo que forzarlo."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        fg = user32.GetForegroundWindow()
+        pid = wintypes.DWORD()
+        fg_thread = user32.GetWindowThreadProcessId(fg, ctypes.byref(pid)) if fg else 0
+        if fg and pid.value == os.getpid():
+            return False
+        me = kernel32.GetCurrentThreadId()
+        attached = bool(fg_thread) and fg_thread != me and bool(user32.AttachThreadInput(me, fg_thread, True))
+        try:
+            user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            user32.SetFocus(wintypes.HWND(hwnd))
+        finally:
+            if attached:
+                user32.AttachThreadInput(me, fg_thread, False)
+        return True
+    except Exception:  # pragma: no cover
+        log.exception("No se pudo activar la ventana")
+        return False

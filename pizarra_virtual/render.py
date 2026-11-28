@@ -9,9 +9,10 @@ dibujo en vivo (incremental) y para volver a renderizar el historial
 """
 from __future__ import annotations
 
-import hashlib
 import math
 import random
+import unicodedata
+from collections import OrderedDict
 from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
@@ -159,7 +160,7 @@ def _soft_segment(p, x0, y0, w0, x1, y1, w1, color, state: StrokeState, first: b
         state.carry = 0.0
         return
     dist = math.hypot(x1 - x0, y1 - y0)
-    if dist <= 0:
+    if not 0 < dist < 1e7:  # (también NaN o infinito: nunca un bucle sin fin)
         return
     t = spacing - state.carry
     last = None
@@ -326,6 +327,8 @@ def _fill_pen(p: QPainter, samples, color: QColor) -> None:
 
 
 def pen_stroke_samples(points):
+    if not points:
+        return []
     if len(points) == 1:
         return [points[0]]
     dense = []
@@ -1058,18 +1061,25 @@ def draw_stamp(p: QPainter, item: StampItem) -> None:
 
 # --------------------------------------------------------------------------- imágenes
 
-_IMAGE_CACHE: dict[bytes, QImage] = {}
+# Imágenes decodificadas, de la menos a la más usada recientemente. La clave son los propios
+# bytes del PNG (Python guarda su hash: no se recalcula en cada dibujo).
+_IMAGE_CACHE: OrderedDict[bytes, QImage] = OrderedDict()
+IMAGE_CACHE_BYTES = 256 * 1024 * 1024  # memoria máxima para imágenes decodificadas
 
 
 def image_of(item: ImageItem) -> QImage:
     """Imagen decodificada (se guarda en caché: la misma imagen puede dibujarse muchas veces)."""
-    key = hashlib.sha1(item.data).digest()
+    key = bytes(item.data)
     img = _IMAGE_CACHE.get(key)
-    if img is None:
-        img = QImage.fromData(item.data)
-        if len(_IMAGE_CACHE) > 64:
-            _IMAGE_CACHE.clear()
-        _IMAGE_CACHE[key] = img
+    if img is not None:
+        _IMAGE_CACHE.move_to_end(key)
+        return img
+    img = QImage.fromData(key)
+    _IMAGE_CACHE[key] = img
+    total = sum(i.sizeInBytes() for i in _IMAGE_CACHE.values())
+    while total > IMAGE_CACHE_BYTES and len(_IMAGE_CACHE) > 1:  # se descartan las más antiguas
+        _old, dropped = _IMAGE_CACHE.popitem(last=False)
+        total -= dropped.sizeInBytes()
     return img
 
 
@@ -1138,7 +1148,15 @@ def item_rect(item) -> QRectF:
     if isinstance(item, NoteItem):
         return note_rect(item).adjusted(-2, -2, 6, 7)  # con la sombra
     if isinstance(item, TextItem):
-        return text_box(item).adjusted(-4, -4, item.size + 8, 6)
+        rect = text_box(item).adjusted(-4, -4, item.size + 8, 6)
+        if item.text and any(unicodedata.combining(ch) for ch in item.text):
+            # Acentos apilados (p. ej. tailandés): pueden salirse de la línea; se usa su tinta real
+            fm = QFontMetricsF(text_font(item))
+            for i, line in enumerate(text_lines(item)):
+                ink = fm.boundingRect(line)
+                rect = rect.united(ink.translated(item.x, item.y + fm.ascent() + i * fm.lineSpacing())
+                                   .adjusted(-2, -2, 2, 2))
+        return rect
     if isinstance(item, CoverItem):
         return cover_rect(item).adjusted(-2, -2, 2, 2)
     if isinstance(item, StampItem):

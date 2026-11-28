@@ -59,6 +59,22 @@ def _install_translations(app) -> None:
             app.installTranslator(tr)
 
 
+ALREADY_RUNNING_MS = 10000  # el aviso se cierra solo: este segundo proceso nunca queda abierto
+
+
+def _already_running(app) -> None:
+    """Aviso de que ya hay otra Pizarra abierta: encima de todo (la pizarra abierta también lo
+    está y lo taparía) y con cierre automático."""
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox(QMessageBox.Icon.Information, APP_NAME, "Pizarra Virtual ya se está ejecutando.\n"
+                      "Búscala en el área de notificación (junto al reloj).")
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    QTimer.singleShot(ALREADY_RUNNING_MS, box.accept)
+    box.exec()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     setup_logging()
@@ -72,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtCore import QDir, QLockFile, Qt
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication
 
     from . import icons, winutil
     from .app import Controller
@@ -95,8 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     lock = QLockFile(os.path.join(QDir.tempPath(), "pizarra_virtual.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        QMessageBox.information(None, APP_NAME, "Pizarra Virtual ya se está ejecutando.\n"
-                                                "Búscala en el área de notificación (junto al reloj).")
+        _already_running(app)
         return 0
 
     ctrl = Controller(app)

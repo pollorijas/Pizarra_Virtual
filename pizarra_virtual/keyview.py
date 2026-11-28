@@ -27,6 +27,7 @@ TYPING = {
     0x6A: "Num *", 0x6B: "Num +", 0x6D: "Num -", 0x6E: "Num .", 0x6F: "Num /",
     0xBB: "+", 0xBC: ",", 0xBD: "-", 0xBE: ".",
 }
+NUMPAD_DIGITS = frozenset(range(0x60, 0x6A))
 KEYS = tuple(MODIFIERS) + tuple(SPECIAL) + tuple(TYPING)
 
 
@@ -63,6 +64,8 @@ class KeyWatcher:
                 continue
             if not (ctrl or alt or win) and vk not in SPECIAL:
                 continue  # texto que se escribe: no se muestra
+            if alt and not (ctrl or win) and vk in NUMPAD_DIGITS:
+                continue  # Alt + números del teclado numérico escribe un carácter (código Alt)
             parts = [m for m, on in (("Win", win), ("Ctrl", ctrl), ("Alt", alt), ("Mayús", shift)) if on]
             out.append(" + ".join(parts + [name]))
         if released & {VK_LWIN, VK_RWIN} and not win:
