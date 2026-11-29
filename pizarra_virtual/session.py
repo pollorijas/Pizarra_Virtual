@@ -36,7 +36,8 @@ class Page:
 
     def items_for(self, key: str, exclude_uid: str | None = None) -> list:
         """Lo que se dibuja en la pantalla ``key`` (con las ediciones de texto aplicadas)."""
-        return resolve_items([item for k, item in self.history if k is None or k == key], exclude_uid)
+        return resolve_items([item for k, item in self.history if k is None or k == key], exclude_uid,
+                             bounds=render.item_rect)
 
 
 # ---------------------------------------------------------------------- serialización
@@ -98,25 +99,37 @@ def item_from_dict(d: dict):
     return item
 
 
+def _point(pt) -> tuple[float, float, float]:
+    x, y, w = pt  # (un punto con más o menos valores es un archivo dañado: ValueError)
+    return float(x), float(y), float(w)
+
+
+def _rgba(value) -> tuple[int, int, int, int]:
+    r, g, b, a = (max(0, min(255, int(c))) for c in value)
+    return r, g, b, a
+
+
 def _item_from_dict(d: dict):
+    if not isinstance(d, dict):
+        raise ValueError("Elemento no válido")
     t = d.get("type")
     if t == "stroke":
-        return StrokeItem(Tool(d["tool"]), tuple(d["rgba"]), float(d["size"]), float(d["opacity"]),
+        return StrokeItem(Tool(d["tool"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
                           BrushType(d.get("brush", "hard")), int(d.get("seed", 0)),
-                          [tuple(map(float, pt)) for pt in d["points"]])
+                          [_point(pt) for pt in d["points"]])
     if t == "shape":
-        return ShapeItem(Tool(d["tool"]), tuple(d["rgba"]), float(d["size"]), float(d["opacity"]),
+        return ShapeItem(Tool(d["tool"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
                          float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"]), bool(d.get("filled")))
     if t == "text":
-        return TextItem(tuple(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
+        return TextItem(_rgba(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
                         str(d.get("text", "")), bool(d.get("bold")))
     if t == "note":
-        return NoteItem(tuple(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
-                        str(d.get("text", "")), bool(d.get("bold")), color=tuple(d.get("color", (255, 238, 128, 255))))
+        return NoteItem(_rgba(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
+                        str(d.get("text", "")), bool(d.get("bold")), color=_rgba(d.get("color", (255, 238, 128, 255))))
     if t == "cover":
         return CoverItem(float(d["x"]), float(d["y"]), float(d["w"]), float(d["h"]), float(d.get("opacity", 1.0)))
     if t == "stamp":
-        return StampItem(str(d["kind"]), tuple(d["rgba"]), float(d["size"]), float(d["opacity"]),
+        return StampItem(str(d["kind"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
                          float(d["x"]), float(d["y"]), str(d.get("label", "")))
     if t == "image":
         return ImageItem(base64.b64decode(d["png"]), float(d["x"]), float(d["y"]), float(d["w"]), float(d["h"]),
@@ -125,6 +138,8 @@ def _item_from_dict(d: dict):
         return GroupItem([item_from_dict(i) for i in d.get("items", [])])
     if t == "text_edit":
         text = item_from_dict(d["text"])
+        if not isinstance(text, TextItem):
+            raise ValueError("Edición de texto no válida")
         text.uid = str(d["uid"])
         return TextEditItem(str(d["uid"]), text)
     if t == "transform":
@@ -154,19 +169,23 @@ def session_to_dict(pages: list[Page], screens: list[str]) -> dict:
 
 def session_from_dict(data: dict, current_screens: list[str]) -> list[Page]:
     """Reconstruye las páginas. Las pantallas guardadas que no existen en este equipo se
-    asignan por orden a las actuales (y si sobran, a la principal)."""
-    if data.get("app") != "PizarraVirtual" or not isinstance(data.get("pages"), list):
+    asignan por orden a las actuales que no tienen nombre igual a otra guardada (y si sobran,
+    a la principal)."""
+    if not isinstance(data, dict) or data.get("app") != "PizarraVirtual" or not isinstance(data.get("pages"), list):
         raise ValueError("El archivo no es una sesión de Pizarra Virtual.")
     if int(data.get("format", 0)) > FORMAT_VERSION:
         raise ValueError("La sesión se creó con una versión más nueva de Pizarra Virtual.")
-    saved = list(data.get("screens") or [])
+    saved = [str(k) for k in (data.get("screens") or [])]
     mapping: dict[str, str] = {}
     if current_screens:
-        for i, key in enumerate(saved):
+        # Primero las que existen con el mismo nombre; las demás, por orden, a las pantallas que
+        # quedaron libres (nunca a una que ya tiene sus propios dibujos), y si no hay, a la principal.
+        free = [k for k in current_screens if k not in saved]
+        for key in saved:
             if key in current_screens:
                 mapping[key] = key
             else:
-                mapping[key] = current_screens[i] if i < len(current_screens) else current_screens[0]
+                mapping[key] = free.pop(0) if free else current_screens[0]
     pages = []
     for pd in data["pages"]:
         bg = pd.get("background", "transparent")
@@ -194,8 +213,18 @@ def save_session(path: str, pages: list[Page], screens: list[str]) -> str:
 
 
 def load_session(path: str, current_screens: list[str]) -> list[Page]:
+    """Lee una sesión. Un archivo dañado o incompleto lanza OSError o ValueError (nunca otra cosa)."""
     with open(path, "rb") as f:
         raw = f.read()
+    try:
+        return _load(raw, current_screens)
+    except (OSError, ValueError):
+        raise
+    except Exception as exc:  # gzip cortado, JSON con otra forma, valores del tipo equivocado...
+        raise ValueError(f"El archivo está dañado o incompleto ({type(exc).__name__}: {exc}).") from exc
+
+
+def _load(raw: bytes, current_screens: list[str]) -> list[Page]:
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
     return session_from_dict(json.loads(raw.decode("utf-8"), parse_constant=_reject_constant,
@@ -250,8 +279,15 @@ def render_page(page: Page, items, width: int, height: int, scale: float = 2.0,
     return out
 
 
-def export_pdf(path: str, images: list[QImage], title: str = "Pizarra Virtual") -> str:
-    """Un PDF A4 apaisado con una imagen por página, centrada y con número de página."""
+def export_pdf(path: str, images, title: str = "Pizarra Virtual", count: int | None = None) -> str:
+    """Un PDF A4 apaisado con una imagen por página, centrada y con número de página.
+
+    ``images`` puede ser una lista o un generador (cada página se escribe y se libera); con un
+    generador, ``count`` es el número de páginas (para el pie «Página i de n»).
+    """
+    if count is None:
+        images = list(images)
+        count = len(images)
     if not path.lower().endswith(".pdf"):
         path += ".pdf"
     writer = QPdfWriter(path)
@@ -284,7 +320,7 @@ def export_pdf(path: str, images: list[QImage], title: str = "Pizarra Virtual") 
         p.setPen(QColor(90, 90, 90))
         p.drawText(QRectF(0, area.height() - footer_h + 8, area.width(), footer_h - 8),
                    int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
-                   f"{title}  ·  Página {i + 1} de {len(images)}")
+                   f"{title}  ·  Página {i + 1} de {count}")
     p.end()
     return path
 

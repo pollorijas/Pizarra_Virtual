@@ -215,7 +215,7 @@ def flatten(items) -> list:
     return out
 
 
-def resolve_items(items, exclude_uid=None) -> list:
+def resolve_items(items, exclude_uid=None, bounds=None) -> list:
     """Elementos que hay que dibujar, en orden, con las ediciones ya aplicadas.
 
     - TextEditItem sustituye a su texto en el mismo lugar (respeta el orden con la goma).
@@ -224,6 +224,7 @@ def resolve_items(items, exclude_uid=None) -> list:
     - DuplicateItem añade copias (con las mismas partes borradas) al final.
     - DeleteItem los quita.
     ``exclude_uid`` (un uid o un conjunto) oculta elementos que se dibujan aparte (en edición).
+    ``bounds(item) -> QRectF`` (si se da) limita la goma que se lleva cada elemento a la que lo toca.
     No modifica los elementos del historial: los cambios se hacen sobre copias.
     """
     out: list = []
@@ -240,13 +241,27 @@ def resolve_items(items, exclude_uid=None) -> list:
         later = out[idx + 1:]
         if any(isinstance(i, ClearItem) for i in later):
             return None
-        return list(getattr(out[idx], "mask", [])) + [i for i in later if is_eraser_item(i)]
+        own = list(getattr(out[idx], "mask", []))
+        erasers = [i for i in later if is_eraser_item(i)]
+        if erasers and bounds is not None:  # solo las que lo tocan: las demás no cambian nada
+            area = bounds(out[idx])
+            erasers = [e for e in erasers if bounds(e).intersects(area)]
+        return own + erasers
 
     for item in flatten(items):
         if isinstance(item, TextEditItem):
             i = find(item.uid)
             if i >= 0:
-                out[i] = replace(item.text, mask=list(getattr(out[i], "mask", [])))
+                dx, dy = item.text.x - out[i].x, item.text.y - out[i].y
+                if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+                    out[i] = replace(item.text, mask=list(getattr(out[i], "mask", [])))
+                else:
+                    # Arrastrado mientras se editaba: como al moverlo con Seleccionar, lo borrado
+                    # viaja con él (su goma y la posterior) y pasa delante de todo.
+                    mask = carried(i)
+                    del out[i]
+                    if mask is not None:
+                        out.append(replace(item.text, mask=[transformed(m, dx, dy) for m in mask]))
         elif isinstance(item, (TransformItem, DuplicateItem)):
             idxs = sorted(i for i in (find(u) for u in item.uids) if i >= 0)
             moved = []

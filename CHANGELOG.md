@@ -9,7 +9,36 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
-## [Sin publicar]
+## [1.5.4] - 2026-11-29
+
+### Corregido (errores graves de la auditoría)
+- **AltGr** en Texto y Notas: ya se pueden escribir **@, #, €, [, ], {, }, \\ y |** con teclado
+  español (Windows informa AltGr como Ctrl+Alt y se descartaba).
+- **Sesión dañada o cortada**: se rechaza con un aviso y la sesión actual queda intacta (antes daba un
+  error inesperado y dejaba la sesión a medias, con riesgo de sobrescribir el archivo con Ctrl+S).
+- **Sesión guardada con otros monitores**: los dibujos de dos pantallas ya no se juntan en una.
+- **Sello y gestos táctiles**: el toque con dos dedos deshace lo anterior (no el sello del primer
+  dedo) y el de tres dedos rehace (ya no vacía lo que había para rehacer).
+- **Gesto de dos dedos o palma mientras se escribe**: el texto se conserva y no se deshace nada.
+- **Clic derecho con un texto nuevo abierto**: lo termina en vez de borrarlo. Con el zoom, el botón
+  derecho mueve la vista sin cerrar el texto, y la rueda acerca o aleja también con un texto abierto.
+- **Pluma y mano a la vez**: con la pluma apoyada, la palma y los dedos se ignoran (antes la palma
+  convertía la pluma en una goma enorme y un dedo hacía zigzag en el trazo).
+- **Ayuda (F1)**: con desplazamiento; cabe en pantallas de 1366×768 y el botón Aceptar siempre se ve.
+
+### Corregido (errores medios de la auditoría)
+- **Pluma gruesa**: se dibuja unas 4 veces más rápido (un trazo de 2000 puntos y grosor 30: de
+  ~1,4 s a ~0,1 s), con el mismo aspecto.
+- **Deshacer y rehacer** con historiales largos: solo se redibuja lo último (2000 trazos de pluma:
+  de ~1,4 s a ~20 ms).
+- **Mover lo borrado con goma** (Ctrl+A y arrastrar): cada elemento se lleva solo las gomas que lo
+  tocan y las gomas se dibujan de una vez; con 100 trazos y 25 gomas, cada movimiento pasa de 2–5 s
+  a ~0,3 s. Las líneas largas de grosor 1 o 2 ya se seleccionan con Ctrl+A y con el lazo, y
+  seleccionar con muchos elementos es más rápido.
+- **Clic en un texto pegado muy largo**: inmediato (antes, segundos).
+- **Arrastrar un texto mientras se edita**: lo borrado con la goma viaja con él (antes reaparecía).
+- **Exportar a PDF**: las páginas se generan y escriben de una en una (antes todas a la vez en
+  memoria, más de 1,7 GB con 30 páginas en pantallas grandes) y se muestra el cursor de espera.
 
 ### Corregido (errores menores de la auditoría)
 - **Ajustes**: un ajuste dañado (p. ej. al volver a una versión anterior) ya no hace perder todos los

@@ -242,7 +242,7 @@ def _tangent_quad(x0, y0, r0, x1, y1, r1):
     ax, ay = ux * c + nx * s, uy * c + ny * s
     bx, by = ux * c - nx * s, uy * c - ny * s
     return [(x0 + r0 * ax, y0 + r0 * ay), (x1 + r1 * ax, y1 + r1 * ay),
-            (x1 + r1 * bx, y1 + r1 * by), (x0 + r0 * bx, y0 + r0 * by)]
+            (x1 + r1 * bx, y1 + r1 * by), (x0 + r0 * bx, y0 + r0 * by)]  # (lista: se ajustan las uniones)
 
 
 def _mid(a, b):
@@ -312,13 +312,35 @@ def pen_outline(samples) -> QPainterPath:
     quads = [_tangent_quad(pts[k][0], pts[k][1], radii[k], pts[k + 1][0], pts[k + 1][1], radii[k + 1])
              for k in range(n - 1)]
     for k in range(n):
-        # Círculo en cada muestra: garantiza uniones redondeadas y sin rendijas aunque el
-        # grosor cambie de una muestra a la siguiente (las tangentes no coinciden entonces).
-        _add_poly(path, _circle_poly(pts[k][0], pts[k][1], radii[k]), check=False)
+        # Círculo solo donde las tangentes de los dos tramos no coinciden (extremos, giros cerrados,
+        # cambios bruscos de grosor): uniones redondeadas. Donde casi coinciden (lo normal: hay una
+        # muestra cada 1-3 px) los dos tramos pasan a compartir exactamente el mismo borde, sin
+        # rendijas, y no hace falta el círculo (rellenar cientos de círculos superpuestos es lento).
+        if 0 < k < n - 1 and _smooth_join(quads[k - 1], quads[k], pts[k], radii[k]):
+            prev, nxt = quads[k - 1], quads[k]
+            prev[1] = nxt[0] = ((prev[1][0] + nxt[0][0]) / 2, (prev[1][1] + nxt[0][1]) / 2)
+            prev[2] = nxt[3] = ((prev[2][0] + nxt[3][0]) / 2, (prev[2][1] + nxt[3][1]) / 2)
+        else:
+            _add_poly(path, _circle_poly(pts[k][0], pts[k][1], radii[k]), check=False)
     for quad in quads:
         if quad is not None:
             _add_poly(path, quad)
     return path
+
+
+_JOIN_COS = math.cos(math.radians(6))  # giro máximo entre tramos sin círculo (rendija < 0,1 px)
+
+
+def _smooth_join(prev, nxt, center, r) -> bool:
+    """¿Encajan los dos tramos en esta muestra sin necesitar un círculo?"""
+    if prev is None or nxt is None:
+        return False
+    cx, cy = center[0], center[1]
+    r2 = r * r
+    for a, b in ((prev[1], nxt[0]), (prev[2], nxt[3])):
+        if ((a[0] - cx) * (b[0] - cx) + (a[1] - cy) * (b[1] - cy)) < _JOIN_COS * r2:
+            return False
+    return True
 
 
 def _fill_pen(p: QPainter, samples, color: QColor) -> None:
@@ -421,9 +443,59 @@ def draw_stroke(p: QPainter, item: StrokeItem) -> None:
     if item.tool == Tool.PEN:
         _fill_pen(p, pen_stroke_samples(item.points), item_color(item))
         return
+    if _round_tip(item) and item.rgba[3] == 255:
+        _draw_round_stroke(p, item)
+        return
     state = StrokeState(item.seed)
     for i in range(len(item.points)):
         draw_segment(p, item, i, state)
+
+
+def _round_tip(item: StrokeItem) -> bool:
+    """¿Se dibuja con tramos de punta redonda? (goma, lápiz y pincel duro)"""
+    return item.tool in (Tool.ERASER, Tool.PENCIL) or (
+        item.tool not in (Tool.HIGHLIGHTER, Tool.PEN) and item.brush == BrushType.HARD)
+
+
+def _draw_round_stroke(p: QPainter, item: StrokeItem) -> None:
+    """Igual que dibujar tramo a tramo, pero los tramos seguidos del mismo grosor van en un solo
+    trazado (cientos de veces más rápido al redibujar, sobre todo las gomas)."""
+    pts = item.points
+    if not pts:
+        return
+    color = item_color(item)
+    x, y, w = pts[0]
+    _dot(p, x, y, w, color)
+    run: list = []
+    run_w = 0.0
+
+    def flush():
+        if len(run) >= 2:
+            path = QPainterPath(QPointF(*run[0]))
+            for q in run[1:]:
+                path.lineTo(QPointF(*q))
+            p.setPen(QPen(color, max(run_w, 0.5), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                          Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+
+    for i in range(1, len(pts)):
+        x0, y0, w0 = pts[i - 1]
+        x1, y1, w1 = pts[i]
+        if abs(w0 - w1) < 0.01 and (x0 != x1 or y0 != y1):
+            if run and abs(w1 - run_w) < 0.01 and run[-1] == (x0, y0):
+                run.append((x1, y1))
+            else:
+                flush()
+                run, run_w = [(x0, y0), (x1, y1)], w1
+        else:
+            flush()
+            run = []
+            if abs(w0 - w1) < 0.01:
+                _dot(p, x1, y1, w1, color)
+            else:
+                _variable_segment(p, x0, y0, w0, x1, y1, w1, color)
+    flush()
 
 
 def stroke_rect(item: StrokeItem) -> QRectF:
@@ -729,7 +801,18 @@ def text_index_at(item: TextItem, pos: QPointF) -> int:
     line = max(0, min(len(lines) - 1, int((pos.y() - item.y) // fm.lineSpacing())))
     dx = pos.x() - item.x
     text = lines[line]
-    col = min(range(len(text) + 1), key=lambda k: abs(fm.horizontalAdvance(text[:k]) - dx))
+    # El avance crece con k: búsqueda binaria (con textos pegados muy largos, recorrer todas las
+    # posiciones midiendo cada prefijo tardaba segundos)
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fm.horizontalAdvance(text[:mid]) < dx:
+            lo = mid + 1
+        else:
+            hi = mid
+    col = lo
+    if col > 0 and abs(fm.horizontalAdvance(text[:col - 1]) - dx) <= abs(fm.horizontalAdvance(text[:col]) - dx):
+        col -= 1
     return text_index(item.text, line, col)
 
 
@@ -762,43 +845,72 @@ def text_ink_near(item, erasers, pos: QPointF, radius: float) -> bool:
     return ink_near(item, erasers, pos, radius)
 
 
+def erasers_touching(erasers, rect: QRectF) -> list:
+    """Solo las gomas que pasan por ``rect`` (las demás no cambian nada ahí y dibujarlas es lento)."""
+    return [e for e in erasers if stroke_rect(e).intersects(rect)]
+
+
+def _alpha_bytes(img: QImage) -> bytes:
+    """Alfa de cada píxel (imagen Alpha8), sin el relleno del final de cada fila."""
+    data, stride, w = bytes(img.constBits()), img.bytesPerLine(), img.width()
+    if stride == w:
+        return data
+    return b"".join(data[y * stride:y * stride + w] for y in range(img.height()))
+
+
+VISIBLE_MAX_SIDE = 1500  # px: lado máximo de la imagen con la que se comprueba si algo se ve
+
+
 def item_visible(item, erasers) -> bool:
-    """¿Queda algo visible del elemento tras las gomas? (a resolución reducida, es rápido)."""
+    """¿Queda algo visible del elemento tras las gomas?"""
     if erasers is None:
         return False
     rect = item_rect(item)
     if rect.isEmpty():
         return False
-    k = min(1.0, 160.0 / max(rect.width(), rect.height()))
+    erasers = erasers_touching(list(getattr(item, "mask", [])) + list(erasers), rect)
+    if not erasers:
+        return True  # ninguna goma lo toca
+    # A resolución casi completa: reducida a 160 px, una línea fina y larga desaparecía
+    k = min(1.0, VISIBLE_MAX_SIDE / max(rect.width(), rect.height()))
     w, h = max(1, math.ceil(rect.width() * k)), max(1, math.ceil(rect.height() * k))
-    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
+    img = QImage(w, h, QImage.Format.Format_Alpha8)
+    img.fill(0)
     p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(k, k)
     p.translate(-rect.left(), -rect.top())
     draw_item(p, replace(item, opacity=1.0))
-    apply_erasers(p, list(getattr(item, "mask", [])) + list(erasers))
+    apply_erasers(p, erasers)
     p.end()
-    return any(img.pixelColor(x, y).alpha() > 30 for y in range(h) for x in range(w))
+    return max(_alpha_bytes(img)) > 30
 
 
 def ink_near(item, erasers, pos: QPointF, radius: float) -> bool:
     if erasers is None:
         return False
     side = int(math.ceil(2 * radius)) + 2
-    img = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
+    area = QRectF(pos.x() - side / 2, pos.y() - side / 2, side, side)
+    img = QImage(side, side, QImage.Format.Format_Alpha8)
+    img.fill(0)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.translate(side / 2 - pos.x(), side / 2 - pos.y())
     draw_item(p, replace(item, opacity=1.0))
-    apply_erasers(p, list(getattr(item, "mask", [])) + list(erasers))
+    apply_erasers(p, erasers_touching(list(getattr(item, "mask", [])) + list(erasers), area))
     p.end()
+    data = _alpha_bytes(img)
+    if max(data) <= 40:
+        return False
+    stride = side
     c = side / 2
     r2 = radius * radius
     for y in range(side):
+        row = data[y * stride:y * stride + side]
+        if max(row) <= 40:
+            continue
         for x in range(side):
-            if (x - c) ** 2 + (y - c) ** 2 <= r2 and img.pixelColor(x, y).alpha() > 40:
+            if row[x] > 40 and (x - c) ** 2 + (y - c) ** 2 <= r2:
                 return True
     return False
 

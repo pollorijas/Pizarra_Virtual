@@ -385,3 +385,294 @@ def test_captures_go_to_the_real_pictures_folder(tmp_path, monkeypatch):
     # Si USERPROFILE apunta a otro sitio (pruebas, perfiles portátiles) se respeta
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "otro"))
     assert capture.captures_dir() == str(tmp_path / "otro" / "Pictures" / "Capturas Pizarra")
+
+
+# ====================================================================== errores graves
+
+
+def _write_text(ctrl, ov, x, y, text, mods=NOMOD):
+    from PySide6.QtGui import QKeyEvent
+
+    ctrl.set_tool(Tool.TEXT)
+    QTest.mouseClick(ov, L, NOMOD, QPoint(x, y))
+    for ch in text:
+        ov.text_key(QKeyEvent(QEvent.Type.KeyPress, 0, mods, ch))
+
+
+def test_altgr_characters_can_be_typed(ctrl):
+    """En Windows, AltGr llega como Ctrl+Alt: @, #, €, [ … deben escribirse."""
+    ov = _ov(ctrl)
+    altgr = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    _write_text(ctrl, ov, 200, 200, "a")
+    _write_text_keys = "@#€[\\"
+    from PySide6.QtGui import QKeyEvent
+
+    for ch in _write_text_keys:
+        ov.text_key(QKeyEvent(QEvent.Type.KeyPress, 0, altgr, ch))
+    assert ov._text.text == "a@#€[\\"
+    # Ctrl+V sigue pegando (y Ctrl sin Alt no escribe letras)
+    QGuiApplication.clipboard().setText("xy")
+    ov.text_key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, "\x16"))
+    ov.text_key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier, "b"))
+    assert ov._text.text == "a@#€[\\xy"
+
+
+def _bad_sessions(key):
+    good_item = {"type": "stroke", "tool": "brush", "rgba": [0, 0, 0, 255], "size": 5, "opacity": 1,
+                 "points": [[1, 2, 5], [30, 40, 5]]}
+
+    def doc(item):
+        return json.dumps({"app": "PizarraVirtual", "format": 1, "screens": [key],
+                           "pages": [{"items": [{"screen": key, "item": item}]}]}).encode()
+
+    full = gzip.compress(doc(good_item))
+    return {
+        "gzip cortado": full[: len(full) // 2],
+        "gzip dañado": full[:10] + b"\x00" * 20 + full[30:],
+        "json lista": b"[1, 2, 3]",
+        "páginas no son dict": json.dumps({"app": "PizarraVirtual", "pages": [1, 2]}).encode(),
+        "punto con 2 valores": doc(dict(good_item, points=[[1, 2]])),
+        "color con 2 valores": doc(dict(good_item, rgba=[0, 0])),
+        "elemento no es dict": doc(7),
+        "edición sin texto": doc({"type": "text_edit", "uid": "u", "text": good_item}),
+    }
+
+
+def test_damaged_sessions_are_rejected_and_current_one_is_kept(ctrl, tmp_path, monkeypatch):
+    ov = _ov(ctrl)
+    _drag(ov, [(100, 100), (200, 120), (300, 140)])
+    before = list(ctrl.history)
+    errors = []
+    monkeypatch.setattr(ctrl, "_error", lambda title, text: errors.append(text))
+    monkeypatch.setattr(ctrl, "confirm_discard", lambda action: True)
+    for name, raw in _bad_sessions(ov.key).items():
+        path = tmp_path / f"{name}.pizarra"
+        path.write_bytes(raw)
+        with pytest.raises((OSError, ValueError)):
+            session.load_session(str(path), [ov.key])
+        assert ctrl.open_session(str(path)) is False, name
+        assert ctrl.history == before and ctrl.session_path is None, name
+    assert len(errors) == len(_bad_sessions(ov.key))
+
+
+def test_sessions_from_other_monitors_do_not_merge_screens():
+    data = {"app": "PizarraVirtual", "format": 1, "screens": ["A", "B"], "pages": [{"items": [
+        {"screen": "A", "item": {"type": "clear"}}, {"screen": "B", "item": {"type": "clear"}}]}]}
+    pages = session.session_from_dict(data, ["B", "C"])
+    assert [k for k, _ in pages[0].history] == ["C", "B"]  # antes: las dos en B
+    pages = session.session_from_dict(data, ["X"])
+    assert [k for k, _ in pages[0].history] == ["X", "X"]  # una sola pantalla: todo en ella
+
+
+def test_stamp_is_removed_by_two_and_three_finger_gestures(ctrl, touch):
+    ov = _ov(ctrl)
+    _drag(ov, [(100, 100), (200, 120), (300, 140)])
+    _drag(ov, [(100, 300), (200, 320), (300, 340)])
+    ctrl.set_tool(Tool.STAMP)
+
+    def tap(fingers):
+        QTest.touchEvent(ov, touch).press(0, QPoint(500, 500)).commit()
+        seq = QTest.touchEvent(ov, touch).stationary(0)
+        for k in range(1, fingers):
+            seq.press(k, QPoint(500 + 60 * k, 500))
+        seq.commit()
+        seq = QTest.touchEvent(ov, touch)
+        for k in range(fingers):
+            seq.release(k, QPoint(500 + 60 * k, 500))
+        seq.commit()
+
+    tap(2)  # deshacer: quita el último trazo, no el sello del primer dedo
+    assert [type(i).__name__ for _k, i in ctrl.history] == ["StrokeItem"]
+    assert len(ctrl.redo_stack) == 1
+    tap(3)  # rehacer: vuelve el trazo (antes el sello vaciaba lo que había para rehacer)
+    assert [type(i).__name__ for _k, i in ctrl.history] == ["StrokeItem", "StrokeItem"]
+    assert ctrl.redo_stack == []
+
+
+def test_two_finger_gesture_while_typing_keeps_the_text(ctrl, touch):
+    ov = _ov(ctrl)
+    _drag(ov, [(100, 500), (200, 520), (300, 540)])
+    _write_text(ctrl, ov, 200, 200, "Hola mundo")
+    inside = render.text_box(ov._text).center().toPoint()
+    QTest.touchEvent(ov, touch).press(0, inside).commit()
+    QTest.touchEvent(ov, touch).stationary(0).press(1, QPoint(inside.x() + 80, inside.y())).commit()
+    QTest.touchEvent(ov, touch).release(0, inside).release(1, QPoint(inside.x() + 80, inside.y())).commit()
+    assert ov._text is not None and ov._text.text == "Hola mundo"
+    assert len(ctrl.history) == 1  # el trazo anterior no se deshizo
+    ov.finish_current()
+    assert [it.text for _k, it in ctrl.history if isinstance(it, TextItem)] == ["Hola mundo"]
+
+
+def test_right_click_keeps_new_text_and_pans_zoom(ctrl):
+    ov = _ov(ctrl)
+    _write_text(ctrl, ov, 200, 200, "nuevo")
+    QTest.mouseClick(ov, R, NOMOD, QPoint(600, 600))
+    assert [it.text for _k, it in ctrl.history if isinstance(it, TextItem)] == ["nuevo"]
+    # Con zoom: el botón derecho mueve la vista y el texto sigue abierto
+    _zoom(ctrl, ov)
+    _write_text(ctrl, ov, 300, 300, "otro")
+    tl = QPointF(ov._zoom_tl)
+    QTest.mousePress(ov, R, NOMOD, QPoint(400, 400))
+    QTest.mouseMove(ov, QPoint(300, 350), 3)
+    QTest.mouseRelease(ov, R, NOMOD, QPoint(300, 350))
+    assert ov._zoom_tl != tl and ov._text is not None and ov._text.text == "otro"
+    from PySide6.QtGui import QWheelEvent
+
+    z = ov._zoom
+    c = QPointF(300, 300)
+    QApplication.sendEvent(ov, QWheelEvent(c, QPointF(ov.mapToGlobal(c)), QPoint(), QPoint(0, 120),
+                                           Qt.MouseButton.NoButton, NOMOD, Qt.ScrollPhase.NoScrollPhase, False))
+    assert ov._zoom > z and ov._text is not None  # la rueda también acerca con el texto abierto
+
+
+def test_pen_ignores_palm_and_fingers(ctrl, touch):
+    ov = _ov(ctrl)
+    # La palma se apoya primero (goma) y luego llega la pluma: la goma se descarta
+    QTest.touchEvent(ov, touch).press(0, QPoint(600, 600)).commit()
+    _tablet(ov, QEvent.Type.TabletPress, 100, 100)
+    QTest.touchEvent(ov, touch).move(0, QPoint(650, 620)).commit()
+    _tablet(ov, QEvent.Type.TabletMove, 150, 120)
+    _tablet(ov, QEvent.Type.TabletMove, 200, 140)
+    _tablet(ov, QEvent.Type.TabletRelease, 200, 140)
+    QTest.touchEvent(ov, touch).move(0, QPoint(700, 640)).commit()  # tras levantar la pluma
+    QTest.touchEvent(ov, touch).release(0, QPoint(700, 640)).commit()
+    items = [it for _k, it in ctrl.history]
+    assert len(items) == 1 and items[0].points[0][:2] == (100.0, 100.0)  # solo el trazo de la pluma
+    # Con la pluma apoyada, un dedo no dibuja
+    _tablet(ov, QEvent.Type.TabletPress, 100, 300)
+    QTest.touchEvent(ov, touch).press(0, QPoint(600, 300)).commit()
+    QTest.touchEvent(ov, touch).move(0, QPoint(650, 320)).commit()
+    QTest.touchEvent(ov, touch).release(0, QPoint(650, 320)).commit()
+    _tablet(ov, QEvent.Type.TabletMove, 150, 320)
+    _tablet(ov, QEvent.Type.TabletRelease, 150, 320)
+    assert len(ctrl.history) == 2
+    assert all(x < 400 for x, _y, _w in ctrl.history[-1][1].points)  # sin zigzag hacia el dedo
+
+
+def test_help_fits_on_small_screens(ctrl, monkeypatch):
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    screen = ctrl.toolbar.screen()
+    small = QRect(0, 0, 1366, 728)
+    monkeypatch.setattr(type(screen), "availableGeometry", lambda self: small)
+    dlg = ctrl.build_help_dialog()
+    dlg.show()
+    QApplication.processEvents()
+    assert dlg.frameGeometry().height() <= 728 and small.contains(dlg.frameGeometry())
+    assert dlg.findChild(QDialogButtonBox).isVisible()
+    dlg.done(0)
+
+
+# ====================================================================== errores medios
+
+
+def test_thin_long_lines_can_be_selected():
+    from pizarra_virtual.items import ShapeItem
+
+    for size in (1, 2):
+        line = ShapeItem(Tool.LINE, (0, 0, 0, 255), size, 1.0, 0, 0, 3000, 0)
+        eraser = StrokeItem(Tool.ERASER, (0, 0, 0, 255), 20, points=[(10, -50, 20), (10, 50, 20)])
+        assert render.item_visible(line, [eraser])
+        rect = ShapeItem(Tool.RECT, (0, 0, 0, 255), size, 1.0, 0, 0, 1600, 900)
+        assert render.item_visible(rect, [eraser])
+    gone = StrokeItem(Tool.ERASER, (0, 0, 0, 255), 80, points=[(-100, 0, 80), (3100, 0, 80)])
+    assert not render.item_visible(ShapeItem(Tool.LINE, (0, 0, 0, 255), 2, 1.0, 0, 0, 3000, 0), [gone])
+
+
+def test_moving_erased_items_carries_only_nearby_erasers():
+    from pizarra_virtual.items import TransformItem, resolve_items
+
+    far = [StrokeItem(Tool.ERASER, (0, 0, 0, 255), 20, points=[(2000 + i, 2000, 20), (2010 + i, 2000, 20)])
+           for i in range(30)]
+    near = StrokeItem(Tool.ERASER, (0, 0, 0, 255), 20, points=[(50, 0, 20), (50, 100, 20)])
+    stroke = StrokeItem(Tool.BRUSH, (0, 0, 0, 255), 5, points=[(0, 50, 5), (100, 50, 5)])
+    out = resolve_items([stroke, *far, near, TransformItem([stroke.uid], 10, 0)], bounds=render.item_rect)
+    assert len(out[-1].mask) == 1  # (antes se llevaba las 31 gomas)
+
+
+def test_undo_with_long_history_only_redraws_the_end(ctrl):
+    ov = _ov(ctrl)
+    for i in range(80):
+        ctrl.push(ov.key, StrokeItem(Tool.PEN, (0, 0, 0, 255), 6,
+                                     points=[(20 + i * 8, 100, 6), (20 + i * 8, 200, 6), (30 + i * 8, 260, 6)]))
+    ov.rebuild()
+    full = ov.canvas.copy()
+    drawn = []
+    real = render.apply_item_to_canvas
+    import pizarra_virtual.overlay as overlay_mod
+
+    def spy(canvas, layer, item):
+        drawn.append(item)
+        real(canvas, layer, item)
+
+    overlay_mod.render.apply_item_to_canvas = spy
+    try:
+        ctrl.undo()
+        assert 0 < len(drawn) <= 30  # no las 79
+        ctrl.redo()
+    finally:
+        overlay_mod.render.apply_item_to_canvas = real
+    assert ov.canvas == full  # el resultado es idéntico
+
+
+def test_click_in_long_pasted_text_is_fast(ctrl):
+    import time
+
+    item = TextItem((0, 0, 0, 255), 20, 1.0, 10, 10, "palabra " * 3000)
+    t = time.perf_counter()
+    idx = render.text_index_at(item, QPointF(500, 15))
+    assert time.perf_counter() - t < 0.2
+    from PySide6.QtGui import QFontMetricsF
+
+    fm = QFontMetricsF(render.text_font(item))
+    assert abs(fm.horizontalAdvance(item.text[:idx]) - 490) <= fm.maxWidth()
+
+
+def test_text_dragged_while_editing_keeps_its_erased_part(ctrl):
+    from pizarra_virtual.items import TextEditItem, resolve_items
+
+    text = TextItem((0, 0, 0, 255), 60, 1.0, 50, 100, "██████████")
+    eraser = StrokeItem(Tool.ERASER, (0, 0, 0, 255), 40, points=[(120, 50, 40), (120, 250, 40)])
+    edit = TextEditItem(text.uid, TextItem((0, 0, 0, 255), 60, 1.0, 250, 100, "██████████", uid=text.uid))
+    out = resolve_items([text, eraser, edit], bounds=render.item_rect)
+    moved = out[-1]
+    assert isinstance(moved, TextItem) and moved.x == 250
+    assert len(moved.mask) == 1 and moved.mask[0].points[0][0] == 320  # el hueco viajó +200
+
+
+def test_pdf_export_renders_pages_one_at_a_time(ctrl, tmp_path, monkeypatch):
+    for _ in range(3):
+        ctrl.new_page()
+    seen = []
+    real = session.export_pdf
+
+    def spy(path, images, title="", count=None):
+        assert not isinstance(images, list) and count == 4
+        return real(path, (seen.append(1) or img for img in images), title, count)
+
+    monkeypatch.setattr(session, "export_pdf", spy)
+    out = ctrl.export_pdf(str(tmp_path / "x.pdf"))
+    assert out and len(seen) == 4 and (tmp_path / "x.pdf").stat().st_size > 0
+
+
+def test_thick_pen_draws_quickly_and_without_gaps():
+    import math
+    import time
+
+    pts = [(100 + k * 0.8, 500 + 200 * math.sin(k / 60), 30) for k in range(2000)]
+    item = StrokeItem(Tool.PEN, (0, 0, 0, 255), 30, points=pts)
+    img = QImage(1800, 1000, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    from PySide6.QtGui import QPainter
+
+    t = time.perf_counter()
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    render.draw_item(p, item)
+    p.end()
+    assert time.perf_counter() - t < 1.0  # (antes ~1,4 s)
+    # Sin rendijas: a lo largo del centro del trazo todo está cubierto
+    for k in range(10, 1990, 7):
+        x, y, _w = pts[k]
+        assert img.pixelColor(round(x), round(y)).alpha() == 255, k

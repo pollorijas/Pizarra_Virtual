@@ -12,10 +12,13 @@ from datetime import datetime
 from PySide6.QtCore import (
     QBuffer, QEvent, QIODevice, QObject, QPointF, QRectF, QSettings, QStandardPaths, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QImage
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QImage, QPainter
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon,
+    QTextBrowser, QVBoxLayout,
+)
 
-from . import __version__, capture, icons, instruments, keyview, session, touchcontact, winutil
+from . import __version__, capture, icons, instruments, keyview, render, session, touchcontact, winutil
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
 from . import templates
 from .items import (
@@ -43,6 +46,7 @@ BASIC_TOOLBAR_BELOW = 900  # px: en pantallas más bajas la barra empieza en su 
 SPOTLIGHT_MIN, SPOTLIGHT_MAX, SPOTLIGHT_DEFAULT = 60, 600, 170
 SPOTLIGHT_SHAPES = {"circle": "Círculo", "rect": "Rectángulo"}
 MANUAL_NAME = "Manual de usuario.pdf"
+PDF_SCALE, PDF_MAX_SIDE = 2.0, 3000  # resolución de las páginas del PDF
 
 
 def screen_key(screen) -> str:
@@ -1412,7 +1416,8 @@ class Controller(QObject):
             return False
         try:
             pages = session.load_session(path, self.screen_keys())
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._check_pages(pages)  # antes de reemplazar la sesión actual
+        except Exception as exc:  # archivo dañado: la sesión actual queda intacta
             log.exception("No se pudo abrir la sesión")
             self._error("No se pudo abrir la sesión", f"{path}\n\n{exc}")
             return False
@@ -1424,17 +1429,41 @@ class Controller(QObject):
         self._changed(repaint=True)
         return True
 
-    def page_images(self) -> list:
-        """Una imagen por página (y por pantalla con dibujos) para el PDF."""
-        images = []
+    def _check_pages(self, pages) -> None:
+        """Dibuja cada página en miniatura: un elemento que no se puede dibujar (archivo dañado)
+        da error aquí y no a mitad de cambiar de sesión."""
+        img = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+        for page in pages:
+            for key in self.screen_keys():
+                p = QPainter(img)
+                try:
+                    p.scale(0.01, 0.01)
+                    for item in page.items_for(key):
+                        render.item_rect(item)
+                        render.draw_item(p, item)
+                finally:
+                    p.end()
+
+    def _pdf_pages(self) -> list:
+        """(página, pantalla) de cada hoja del PDF: cada página, por cada pantalla con dibujos."""
         keys = self.screen_keys()
+        out = []
         for page in self.pages:
             used = [k for k in keys if any(key == k for key, _ in page.history)] or keys[:1]
-            for key in used:
-                ov = self.overlays[key]
-                items = page.items_for(key)
-                images.append(session.render_page(page, items, ov.width(), ov.height()))
-        return images
+            out.extend((page, key) for key in used)
+        return out
+
+    def iter_page_images(self):
+        """Una imagen por página (y por pantalla con dibujos) para el PDF, de una en una: así el
+        PDF se escribe sin tener todas las páginas en memoria a la vez."""
+        for page, key in self._pdf_pages():
+            ov = self.overlays[key]
+            # Suficiente para A4 (unos 3000 px de ancho); el doble en pantallas pequeñas
+            scale = max(1.0, min(PDF_SCALE, PDF_MAX_SIDE / max(1, ov.width(), ov.height())))
+            yield session.render_page(page, page.items_for(key), ov.width(), ov.height(), scale=scale)
+
+    def page_images(self) -> list:
+        return list(self.iter_page_images())
 
     def export_pdf(self, path: str | None = None) -> str | None:
         self._finish_all()
@@ -1442,12 +1471,16 @@ class Controller(QObject):
                                       save=True)
         if not path:
             return None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            out = session.export_pdf(path, self.page_images(), title=self._session_name())
+            out = session.export_pdf(path, self.iter_page_images(), title=self._session_name(),
+                                     count=len(self._pdf_pages()))
         except OSError as exc:
             log.exception("No se pudo exportar el PDF")
             self._error("No se pudo exportar el PDF", str(exc))
             return None
+        finally:
+            QApplication.restoreOverrideCursor()
         self.notify("PDF exportado", out)
         return out
 
@@ -1672,13 +1705,30 @@ class Controller(QObject):
         else:
             log.info("%s: %s", title, message)
 
+    def build_help_dialog(self) -> QDialog:
+        """Ayuda con desplazamiento: siempre cabe en la pantalla (en un notebook de 1366x768 la
+        tabla de atajos es más alta que la pantalla y el botón «Aceptar» quedaba fuera)."""
+        dlg = QDialog(self.toolbar)
+        dlg.setWindowTitle("Pizarra Virtual — ayuda")
+        layout = QVBoxLayout(dlg)
+        view = QTextBrowser(dlg)
+        view.setOpenExternalLinks(False)
+        view.setHtml(HELP_HTML.format(version=__version__, folder=capture.captures_dir()))
+        layout.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
+        buttons.accepted.connect(dlg.accept)
+        layout.addWidget(buttons)
+        screen = self.toolbar.screen() or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        w = min(640, int(avail.width() * 0.9))
+        view.document().setTextWidth(w - 50)
+        h = min(int(view.document().size().height()) + 90, int(avail.height() * 0.85))
+        dlg.resize(w, max(240, h))
+        dlg.move(avail.center().x() - dlg.width() // 2, avail.center().y() - dlg.height() // 2)
+        return dlg
+
     def show_help(self) -> None:
-        box = QMessageBox(self.toolbar)
-        box.setWindowTitle("Pizarra Virtual — ayuda")
-        box.setIconPixmap(icons.app_icon().pixmap(64, 64))
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(HELP_HTML.format(version=__version__, folder=capture.captures_dir()))
-        box.exec()
+        self.build_help_dialog().exec()
 
     def open_manual(self) -> None:
         path = manual_path()

@@ -59,6 +59,8 @@ PALM_SIZE = 70          # px: un contacto más ancho es la palma (o el canto de 
 PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma llegue tarde
 TOUCH_MOUSE_ECHO_MS = 400  # el ratón que Windows simula de un toque llega justo después de él
 COMPASS_PRESSURE = 1.0  # el compás dibuja con presión constante (trazo del grosor elegido)
+CHECKPOINT_BEHIND = 24  # el punto de control del lienzo queda unos elementos antes del final...
+CHECKPOINT_MIN = 40     # ...y solo se usa con historiales largos
 
 ZOOM_DEFAULT = 2.0
 ZOOM_MIN = 1.0
@@ -176,10 +178,13 @@ class Overlay(QWidget):
         self._sel_img: QImage | None = None  # vista previa de lo que se mueve
         self._text_drag: tuple[QPointF, float, float] | None = None  # (inicio, x, y) al arrastrar un texto
         self._state: render.StrokeState | None = None
+        self._checkpoint: tuple[list, QImage] | None = None  # (elementos ya dibujados, lienzo)
         self._tablet_active = False
         self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
         self._touch: dict | None = None
+        self._touch_blocked = False  # la pluma interrumpió el gesto: se ignora hasta levantar los dedos
+        self._press_stamp = None  # (sello puesto al pulsar, rehacer de antes): un gesto lo retira
         self._last_touch_ms = -1e9
         self._last_pos = QPointF()
         self._last_t = 0
@@ -256,6 +261,7 @@ class Overlay(QWidget):
             self.finish_current()  # (cambio de resolución o escala: lo que se escribía no se pierde)
             self._dpr = dpr
             self.canvas = _new_image(need, dpr)
+            self._checkpoint = None
             self.layer = _new_image(need, dpr)
             self._layer_rect = QRectF()
             self._pattern_key = None
@@ -301,6 +307,7 @@ class Overlay(QWidget):
         self._tablet_btn = None
         self._touch_active = False
         self._touch = None
+        self._touch_blocked = False
         self._curtain_drag = None
         self._crop_from = None
         self._laser_release()  # el trazo del láser se desvanece como al soltar
@@ -521,13 +528,31 @@ class Overlay(QWidget):
         """Vuelve a dibujar el lienzo completo a partir del historial de la página actual."""
         if self.canvas.isNull():
             return
-        self.canvas.fill(_TRANSPARENT)
         self._clear_layer()
         hidden = set(self.selection) if self._sel_img is not None else set()
         if self._edit_uid is not None:
             hidden.add(self._edit_uid)
-        for item in self.ctrl.items_for(self.key, exclude_uid=hidden):
-            render.apply_item_to_canvas(self.canvas, self.layer, item)
+        items = self.ctrl.items_for(self.key, exclude_uid=hidden)
+        # Punto de control: el lienzo con los primeros elementos ya dibujados. Si siguen siendo
+        # los mismos (deshacer, rehacer, editar algo reciente) solo se redibuja lo posterior.
+        start = 0
+        cp = self._checkpoint
+        if cp is not None and len(cp[0]) <= len(items) and all(a is b for a, b in zip(cp[0], items)):
+            p = QPainter(self.canvas)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            p.drawImage(QPointF(0, 0), cp[1])
+            p.end()
+            start = len(cp[0])
+        else:
+            self.canvas.fill(_TRANSPARENT)
+            cp = self._checkpoint = None
+        mark = len(items) - CHECKPOINT_BEHIND
+        if mark < CHECKPOINT_MIN or (cp is not None and mark - start < CHECKPOINT_BEHIND):
+            mark = -1  # pocos elementos, o el punto de control actual ya está cerca del final
+        for i in range(start, len(items)):
+            render.apply_item_to_canvas(self.canvas, self.layer, items[i])
+            if i + 1 == mark:
+                self._checkpoint = (items[:mark], self.canvas.copy())
         if self._text is not None:  # el texto en edición se dibuja aparte, en la capa
             self._render_text_preview()
         self.update()
@@ -1067,6 +1092,7 @@ class Overlay(QWidget):
         if tool == Tool.STAMP:
             item = c.make_stamp(pos.x(), pos.y())
             self.apply_item(item, update=False)
+            self._press_stamp = (item, list(c.redo_stack))
             c.push(self.key, item)
             self.update(self._view_rect(render.item_rect(item)))
             if item.kind == "number":
@@ -1358,8 +1384,13 @@ class Overlay(QWidget):
 
     @property
     def busy(self) -> bool:
-        return (self._stroke is not None or self._shape is not None or self._text is not None
-                or self._cover_from is not None or self._inst is not None)
+        return self._text is not None or self.drawing_busy
+
+    @property
+    def drawing_busy(self) -> bool:
+        """Se está trazando algo con el ratón, el dedo o la pluma (sin contar un texto abierto)."""
+        return (self._stroke is not None or self._shape is not None or self._cover_from is not None
+                or self._inst is not None)
 
     # ------------------------------------------------------------------ selección
 
@@ -1382,13 +1413,16 @@ class Overlay(QWidget):
         """(índice, elemento, gomas posteriores) de lo que se ve y se puede seleccionar."""
         items = self.ctrl.items_for(self.key)
         out = []
-        for idx, item in enumerate(items):
-            if isinstance(item, ClearItem) or render.is_eraser(item) or not getattr(item, "uid", None):
-                continue
-            later = render.erasers_after(items, idx)
-            if later is None:  # antes de un «Borrar todo»: no se ve
-                continue
-            out.append((idx, item, later))
+        later: list = []  # gomas posteriores, recorriendo desde el final (una sola pasada)
+        for idx in range(len(items) - 1, -1, -1):
+            item = items[idx]
+            if isinstance(item, ClearItem):
+                break  # lo anterior a un «Borrar todo» no se ve
+            if render.is_eraser(item):
+                later.append(item)
+            elif getattr(item, "uid", None):
+                out.append((idx, item, list(later)))
+        out.reverse()
         return out
 
     def item_at(self, pos: QPointF):
@@ -1571,7 +1605,13 @@ class Overlay(QWidget):
         p = self._painter(self.layer)
         render.draw_text(p, self._text)
         if self._edit_uid is not None:
-            render.apply_erasers(p, self._edit_erasers)
+            # Lo borrado sigue borrado (también si se arrastra el texto: se mueve con él)
+            orig = self._edit_orig
+            dx, dy = self._text.x - orig.x, self._text.y - orig.y
+            erasers = list(getattr(orig, "mask", [])) + list(self._edit_erasers)
+            if dx or dy:
+                erasers = [transformed(e, dx, dy) for e in erasers]
+            render.apply_erasers(p, erasers)
         p.end()
         self._layer_rect = render.item_rect(self._text)
         self.update(self._view_rect(old.united(self._layer_rect)))
@@ -1598,7 +1638,9 @@ class Overlay(QWidget):
         if item is None:
             return
         key, mods = ev.key(), ev.modifiers()
-        ctrl_down = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        # AltGr (@, #, €, [, \ … en teclados españoles) llega en Windows como Ctrl+Alt: no es un atajo
+        alt_gr = bool(mods & Qt.KeyboardModifier.AltModifier) and bool(ev.text()) and ev.text().isprintable()
+        ctrl_down = bool(mods & Qt.KeyboardModifier.ControlModifier) and not alt_gr
         text, caret = item.text, max(0, min(len(item.text), self._caret))
         if key == Qt.Key.Key_Escape or (ctrl_down and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
             self.finish_current()
@@ -1678,6 +1720,7 @@ class Overlay(QWidget):
 
     def _pointer_press(self, view: QPointF, t: int, eraser: bool = False,
                        eraser_size: float | None = None) -> None:
+        self._press_stamp = None
         if self.crop_active:
             self._crop_press(view)
         elif self._curtain_hit(view) and not self.busy:
@@ -1702,6 +1745,7 @@ class Overlay(QWidget):
             self._move(self.to_canvas(view), None, t, modifiers)
 
     def _pointer_release(self, view: QPointF, t: int, modifiers) -> None:
+        self._press_stamp = None
         if self.crop_active:
             self._crop_release(view)
         elif self._curtain_drag is not None:
@@ -1729,8 +1773,15 @@ class Overlay(QWidget):
         elif self.crop_active:
             if btn == Qt.MouseButton.RightButton:
                 self.ctrl.crop_finished(self, None)
-        elif btn == Qt.MouseButton.RightButton and self.busy:
+        elif btn == Qt.MouseButton.RightButton and self.drawing_busy:
             self.cancel_current()
+        elif btn == Qt.MouseButton.RightButton and self._text is not None and not self.zoom_active:
+            # Clic derecho con un texto abierto: un texto ya escrito vuelve a como estaba (descarta
+            # los cambios); uno nuevo se termina, no se pierde. (Con zoom, mueve la vista.)
+            if self._edit_uid is not None:
+                self.cancel_current()
+            else:
+                self.finish_current()
         elif btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self.zoom_active:
             self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -1815,6 +1866,15 @@ class Overlay(QWidget):
             return
         if t == QEvent.Type.TabletPress:
             eraser = e.pointerType() == QPointingDevice.PointerType.Eraser
+            if self._touch is not None:
+                # La pluma llega con la mano apoyada: lo que empezó la mano (p. ej. una goma de
+                # palma) se descarta y los dedos se ignoran hasta levantarlos
+                g = self._touch
+                if g["mode"] == "one" and g["primary"] not in (None, -1):
+                    self._abort_for_gesture()
+                self._touch = None
+                self._touch_active = False
+                self._touch_blocked = True
             self._tablet_active = True
             if self._curtain_hit(view) and not self.busy:
                 self._curtain_press(view)
@@ -1859,10 +1919,20 @@ class Overlay(QWidget):
             self._lasso = []
             self._sel_img = None
             self.rebuild()
+        stamp, self._press_stamp = self._press_stamp, None
+        hist = self.ctrl.history
+        if stamp is not None and hist and hist[-1][1] is stamp[0]:
+            # El sello se pone al tocar: si era un gesto, se retira (y vuelve lo que había para rehacer)
+            hist.pop()
+            self.ctrl.redo_stack[:] = stamp[1]
+            self.rebuild()
+            self.ctrl.refresh_cursor(self)
         if self._stroke is not None and self._stroke.tool == Tool.ERASER:
             self._stroke = None  # la goma ya borró en el lienzo: se reconstruye sin ella
             self._state = None
             self.rebuild()
+        elif self._text is not None:
+            self._text_drag = None  # el texto que se está escribiendo se conserva
         else:
             self.cancel_current()
         self.update()
@@ -1871,6 +1941,16 @@ class Overlay(QWidget):
         self._last_touch_ms = now_ms()
         t = ev.type()
         now = ev.timestamp()
+        if t == QEvent.Type.TouchBegin:
+            self._touch_blocked = self._tablet_active
+        if self._touch_blocked or self._tablet_active:
+            # Con la pluma apoyada, la mano o los dedos no dibujan ni borran (la pluma manda)
+            if t in (QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
+                self._touch_blocked = False
+            self._touch = None
+            self._touch_active = False
+            ev.accept()
+            return
         g = self._touch
         if t == QEvent.Type.TouchCancel:
             if g is not None and g["mode"] == "one":
@@ -1881,7 +1961,8 @@ class Overlay(QWidget):
             return
         if t == QEvent.Type.TouchBegin or g is None:
             g = self._touch = {"mode": "one", "t0": now, "start": {}, "cur": {}, "primary": None,
-                               "fingers": 0, "moved": 0.0, "zoom0": None, "palm": False}
+                               "fingers": 0, "moved": 0.0, "zoom0": None, "palm": False,
+                               "typing": self._text is not None}
             self._touch_active = True
         for pt in ev.points():
             if pt.state() == QEventPoint.State.Stationary:
@@ -1930,7 +2011,8 @@ class Overlay(QWidget):
             self._touch_pinch(g, down)
 
         if t == QEvent.Type.TouchEnd:
-            if g["mode"] == "multi" and g["moved"] < TOUCH_SLOP and now - g["t0"] <= TOUCH_TAP_MS:
+            if g["mode"] == "multi" and g["moved"] < TOUCH_SLOP and now - g["t0"] <= TOUCH_TAP_MS \
+                    and not g["typing"]:  # (mientras se escribe, un toque con dos dedos no deshace)
                 if g["fingers"] == 2:
                     self.ctrl.undo()  # toque con dos dedos: deshacer
                 elif g["fingers"] >= 3:
@@ -1986,7 +2068,7 @@ class Overlay(QWidget):
         elif mods & Qt.KeyboardModifier.ShiftModifier:
             self.ctrl.step_opacity(step)
         elif self.zoom_active and not mods & Qt.KeyboardModifier.ControlModifier:
-            if not self.busy:
+            if not self.drawing_busy:  # (también con un texto abierto)
                 self.set_zoom(self._zoom * (ZOOM_STEP if step > 0 else 1 / ZOOM_STEP), e.position())
         else:
             self.ctrl.step_size(step)
