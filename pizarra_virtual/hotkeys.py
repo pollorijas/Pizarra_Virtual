@@ -46,7 +46,7 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
             if et == b"windows_generic_MSG":
                 msg = wintypes.MSG.from_address(int(message))
                 # (solo los atajos propios: los de otra ventana del proceso no se consumen)
-                if msg.message == WM_HOTKEY and int(msg.hwnd or 0) == self._owner._hwnd \
+                if msg.message == WM_HOTKEY and int(msg.hWnd or 0) == self._owner._hwnd \
                         and int(msg.wParam) in self._owner._callbacks:
                     key = (int(msg.wParam), int(msg.time))
                     if key != self._last:  # evita doble entrega del mismo mensaje
