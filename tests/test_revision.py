@@ -150,9 +150,15 @@ def test_rebuilt_toolbar_stays_where_the_old_one_was(ctrl, qapp):
     avail = tb._current_screen().availableGeometry()
     tb._move_auto(QPoint(avail.left() + 40, avail.top() + 30))
     pos = tb.pos()
+    tb._user_pos = QPoint(pos)
     ctrl.toggle_basic_toolbar()
     qapp.processEvents()
-    assert ctrl.toolbar is not tb and ctrl.toolbar.pos() == pos
+    new = ctrl.toolbar
+    assert new is not tb and new._user_pos == pos
+    # En el mismo sitio, salvo lo justo para que la barra nueva (de otro alto) quepa en la pantalla
+    avail = new._current_screen().availableGeometry()
+    y = max(avail.top(), min(pos.y(), avail.bottom() - new.frameGeometry().height() + 1))
+    assert new.pos() == QPoint(pos.x(), y)
 
 
 def test_session_with_non_finite_numbers_saves_and_reopens(tmp_path):
