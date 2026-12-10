@@ -229,7 +229,7 @@ class Controller(QObject):
         name = "Recuperada " + datetime.now().strftime("%Y-%m-%d %H-%M-%S") + session.FILE_EXTENSION
         try:
             path = session.save_session(os.path.join(documents_dir(), name), self.pages, self.screen_keys())
-        except OSError:
+        except (OSError, ValueError):
             log.exception("No se pudo guardar la copia de recuperación")
             return None
         self.dirty = False
@@ -305,9 +305,15 @@ class Controller(QObject):
     def _remove_screen(self, screen) -> None:
         for key, ov in list(self.overlays.items()):
             if ov.screen_ref is screen:
+                if ov.crop_active:  # recortando en esa pantalla: se cancela y se vuelve al modo anterior
+                    self.crop_finished(ov, None)
                 ov.finish_current()
                 del self.overlays[key]
-                ov.close()
+                # Sin close(): el closeEvent de la pizarra cierra el programa entero (es el Alt+F4),
+                # y desconectar un monitor o un proyector no debe cerrar nada.
+                ov.hide()
+                ov.deleteLater()
+        self._changed()
 
     def overlay_for_screen(self, screen) -> Overlay | None:
         for ov in self.overlays.values():
@@ -817,6 +823,7 @@ class Controller(QObject):
             return
         old = self.toolbar
         visible = old.isVisible()
+        pos, user_pos = old.pos(), old._user_pos
         old.save_position()
         old.dispose()  # sus atajos dejan de responder ya, no cuando se destruya
         self.state_changed.disconnect(old.sync)
@@ -824,7 +831,8 @@ class Controller(QObject):
         old.deleteLater()  # (sin close(): cerrar la barra cerraría el programa)
         self.toolbar = Toolbar(self)
         self.state_changed.connect(self.toolbar.sync)
-        self.toolbar.restore_position()
+        self.toolbar.restore_position()  # (estado plegado)
+        self.toolbar.adopt_position(pos, user_pos)
         if visible:
             self.toolbar.show()
             self._raise_toolbar(activate=self.drawing)
@@ -961,6 +969,7 @@ class Controller(QObject):
 
     def _do_start_zoom(self, screen, ov: Overlay, anchor: QPointF, toolbar_visible: bool) -> None:
         try:
+            self._check_screen_still_here(ov)
             shot = capture.grab_screen(screen)
             if shot.isNull():
                 raise OSError("No se pudo capturar la pantalla")
@@ -1017,9 +1026,15 @@ class Controller(QObject):
         QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_start_crop(screen, ov, with_drawing, sheet, restore,
                                                                         toolbar_visible))
 
+    def _check_screen_still_here(self, ov: Overlay) -> None:
+        """La pantalla pudo desconectarse durante la pausa antes de capturarla."""
+        if ov not in self.overlays.values():
+            raise OSError("La pantalla se desconectó")
+
     def _do_start_crop(self, screen, ov: Overlay, with_drawing: bool, sheet: bool, restore: dict,
                        toolbar_visible: bool) -> None:
         try:
+            self._check_screen_still_here(ov)
             shot = capture.grab_screen(screen)
             if shot.isNull():
                 raise OSError("No se pudo capturar la pantalla")
@@ -1398,7 +1413,7 @@ class Controller(QObject):
         path = path or self.session_path
         try:
             self.session_path = session.save_session(path, self.pages, self.screen_keys())
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             log.exception("No se pudo guardar la sesión")
             self._error("No se pudo guardar la sesión", str(exc))
             return False
@@ -1475,7 +1490,7 @@ class Controller(QObject):
         try:
             out = session.export_pdf(path, self.iter_page_images(), title=self._session_name(),
                                      count=len(self._pdf_pages()))
-        except OSError as exc:
+        except Exception as exc:  # (también un error al dibujar una página: se avisa, no se cae)
             log.exception("No se pudo exportar el PDF")
             self._error("No se pudo exportar el PDF", str(exc))
             return None

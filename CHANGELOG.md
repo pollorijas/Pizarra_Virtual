@@ -9,6 +9,26 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
+## [Sin publicar]
+
+### Corregido (graves, de la revisión de código a ciegas)
+- Desconectar un monitor o un proyector ya no cierra el programa (la ventana de esa pantalla
+  se cerraba como si fuera Alt+F4). Si en esa pantalla se estaba recortando, el recorte se cancela
+  y se vuelve al modo anterior; si se desconecta justo durante la pausa de una captura, se avisa.
+- Exportar a PDF ya no puede cerrar el programa de golpe cuando falla una página: se avisa del
+  error, y una página que no se pudo dibujar sale en blanco en lugar de detener la exportación.
+
+### Corregido (medios)
+- El botón lateral de la pluma ya no descarta un texto nuevo a medio escribir: lo termina, igual
+  que el clic derecho del ratón (un texto que se estaba reeditando sigue volviendo a como estaba).
+- La barra recuerda la posición donde la dejó el usuario: ya no la cambia cuando el programa o
+  Windows la recolocan (p. ej. al desconectar un proyector), y la posición se guarda al terminar
+  de arrastrar, no en cada píxel.
+- Una sesión con algún número no válido (NaN, infinito) ya se puede volver a abrir: al guardarla
+  se quitan esos puntos en lugar de escribir un archivo que después se rechazaba.
+- Un error inesperado que se repite (p. ej. al pintar) muestra un solo aviso, siempre encima de
+  la pizarra, en lugar de abrir un cuadro tras otro.
+
 ## [1.5.4] - 2026-11-29
 
 ### Corregido (errores graves de la auditoría)

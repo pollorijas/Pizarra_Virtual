@@ -204,12 +204,35 @@ def session_from_dict(data: dict, current_screens: list[str]) -> list[Page]:
 def save_session(path: str, pages: list[Page], screens: list[str]) -> str:
     if not path.lower().endswith(FILE_EXTENSION):
         path += FILE_EXTENSION
-    data = json.dumps(session_to_dict(pages, screens), ensure_ascii=False, separators=(",", ":"))
+    data = session_to_dict(pages, screens)
+    try:
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        # Algún número no finito (NaN, infinito): al abrir se rechazaría la sesión entera, así que
+        # se quitan esos puntos (o se usa un valor neutro) para que el archivo siempre se pueda abrir.
+        text = json.dumps(_only_finite(data), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     tmp = path + ".tmp"
     with gzip.open(tmp, "wt", encoding="utf-8") as f:
-        f.write(data)
+        f.write(text)
     os.replace(tmp, path)  # escritura atómica: nunca deja un archivo a medias
     return path
+
+
+_NEUTRAL_ONE = ("scale", "opacity")
+
+
+def _only_finite(obj, key: str | None = None):
+    """Copia de ``obj`` sin números no finitos: los puntos que los tengan se quitan de su lista y
+    los demás valores pasan a uno neutro (1 para escala y opacidad, 0 para el resto)."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else (1.0 if key in _NEUTRAL_ONE else 0.0)
+    if isinstance(obj, dict):
+        return {k: _only_finite(v, k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        if obj and all(isinstance(e, list) for e in obj):  # lista de puntos
+            obj = [e for e in obj if all(not isinstance(v, float) or math.isfinite(v) for v in e)]
+        return [_only_finite(e, key) for e in obj]
+    return obj
 
 
 def load_session(path: str, current_screens: list[str]) -> list[Page]:
@@ -299,29 +322,33 @@ def export_pdf(path: str, images, title: str = "Pizarra Virtual", count: int | N
     p = QPainter(writer)
     if not p.isActive():
         raise OSError(f"No se pudo crear el PDF en {path}")
-    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    area = QRectF(writer.pageLayout().paintRectPixels(writer.resolution()))
-    area.moveTo(0, 0)
-    footer_h = 40.0
-    font = QFont()
-    font.setPointSizeF(9)
-    for i, img in enumerate(images):
-        if i:
-            writer.newPage()
-        box = QRectF(0, 0, area.width(), area.height() - footer_h)
-        iw, ih = img.width(), img.height()
-        s = min(box.width() / iw, box.height() / ih)
-        target = QRectF(0, 0, iw * s, ih * s)
-        target.moveCenter(box.center())
-        p.drawImage(target, img, QRectF(0, 0, iw, ih))
-        p.setPen(QColor(150, 150, 150))
-        p.drawRect(target)
-        p.setFont(font)
-        p.setPen(QColor(90, 90, 90))
-        p.drawText(QRectF(0, area.height() - footer_h + 8, area.width(), footer_h - 8),
-                   int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
-                   f"{title}  ·  Página {i + 1} de {count}")
-    p.end()
+    try:
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        area = QRectF(writer.pageLayout().paintRectPixels(writer.resolution()))
+        area.moveTo(0, 0)
+        footer_h = 40.0
+        font = QFont()
+        font.setPointSizeF(9)
+        for i, img in enumerate(images):
+            if i:
+                writer.newPage()
+            box = QRectF(0, 0, area.width(), area.height() - footer_h)
+            iw, ih = img.width(), img.height()
+            if iw > 0 and ih > 0:  # (una página que no se pudo dibujar queda en blanco, con su pie)
+                s = min(box.width() / iw, box.height() / ih)
+                target = QRectF(0, 0, iw * s, ih * s)
+                target.moveCenter(box.center())
+                p.drawImage(target, img, QRectF(0, 0, iw, ih))
+                p.setPen(QColor(150, 150, 150))
+                p.drawRect(target)
+            p.setFont(font)
+            p.setPen(QColor(90, 90, 90))
+            p.drawText(QRectF(0, area.height() - footer_h + 8, area.width(), footer_h - 8),
+                       int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
+                       f"{title}  ·  Página {i + 1} de {count}")
+    finally:
+        # Siempre: destruir el PDF con el pintor aún activo cierra el programa de golpe
+        p.end()
     return path
 
 

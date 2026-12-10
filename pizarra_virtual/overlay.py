@@ -1837,8 +1837,15 @@ class Overlay(QWidget):
             self._tablet_btn = e.button()
             if self.crop_active:
                 self.ctrl.crop_finished(self, None)
-            elif self.busy:
+            elif self.drawing_busy:
                 self.cancel_current()
+            elif self._text is not None and not self.zoom_active:
+                # Igual que el clic derecho: un texto ya escrito vuelve a como estaba; uno nuevo
+                # se termina (no se pierde lo escrito).
+                if self._edit_uid is not None:
+                    self.cancel_current()
+                else:
+                    self.finish_current()
             elif self.zoom_active:
                 self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)

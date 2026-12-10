@@ -110,6 +110,14 @@ class Toolbar(QWidget):
         self.ctrl = ctrl
         self.basic = ctrl.basic_toolbar  # barra básica (lo más usado) o avanzada (todo)
         self._submenus: dict[str, QMenu] = {}
+        # Posición elegida por el usuario (arrastrando la barra). Los movimientos que hace el
+        # programa (mantenerla dentro de la pantalla, Windows al quitar un monitor...) no la cambian.
+        self._user_pos: QPoint | None = None
+        self._auto_move = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self.save_position)
         self.setWindowTitle("Pizarra Virtual")
         self.setWindowIcon(icons.app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -852,7 +860,15 @@ class Toolbar(QWidget):
         x = max(avail.left(), min(geo.left(), avail.right() - geo.width() + 1))
         y = max(avail.top(), min(geo.top(), avail.bottom() - geo.height() + 1))
         if (x, y) != (geo.left(), geo.top()):
-            self.move(x, y)
+            self._move_auto(QPoint(x, y))
+
+    def _move_auto(self, pos: QPoint) -> None:
+        """Mueve la barra sin tomarlo como la posición elegida por el usuario."""
+        self._auto_move = True
+        try:
+            self.move(pos)
+        finally:
+            self._auto_move = False
 
     # ------------------------------------------------------------------ estado
 
@@ -942,16 +958,28 @@ class Toolbar(QWidget):
         pos = self.ctrl.settings.value("toolbar/pos")
         if isinstance(pos, QPoint) and any(
                 s.availableGeometry().adjusted(-20, -20, -40, -40).contains(pos) for s in QGuiApplication.screens()):
-            self.move(pos)
+            self._user_pos = QPoint(pos)
+            self._move_auto(pos)
             self.update_orientation()
             return
+        # Sin posición guardada, o en un monitor que ahora no está: se coloca a la izquierda de la
+        # principal, pero la posición guardada se conserva (vuelve a usarse si el monitor vuelve).
         avail = QGuiApplication.primaryScreen().availableGeometry()
-        self.move(avail.left() + 16, avail.top() + 16)
+        self._move_auto(QPoint(avail.left() + 16, avail.top() + 16))
         self.update_orientation()
-        self.move(avail.left() + 16, avail.top() + max(16, (avail.height() - self.height()) // 2))
+        self._move_auto(QPoint(avail.left() + 16, avail.top() + max(16, (avail.height() - self.height()) // 2)))
+
+    def adopt_position(self, pos: QPoint, user_pos: QPoint | None) -> None:
+        """Esta barra sustituye a otra: se queda donde estaba aquella (con su posición elegida)."""
+        self._user_pos = QPoint(user_pos) if user_pos is not None else None
+        self._move_auto(pos)
+        self.update_orientation()
 
     def save_position(self) -> None:
-        self.ctrl.settings.setValue("toolbar/pos", self.pos())
+        """Guarda la última posición que eligió el usuario (no la que forzó el programa)."""
+        self._save_timer.stop()
+        if self._user_pos is not None:
+            self.ctrl.settings.setValue("toolbar/pos", self._user_pos)
 
     def dispose(self) -> None:
         """La barra se va a sustituir: sus atajos dejan de responder ya (antes de destruirla)."""
@@ -968,5 +996,9 @@ class Toolbar(QWidget):
 
     def moveEvent(self, e):  # noqa: N802
         super().moveEvent(e)
-        if self.isVisible():
-            self.save_position()
+        # Solo cuenta como elegida por el usuario si la está arrastrando (botón pulsado): así no se
+        # pierde cuando el programa o Windows la recolocan (p. ej. al desconectar un proyector).
+        if (self.isVisible() and not self._auto_move
+                and QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            self._user_pos = self.pos()
+            self._save_timer.start()  # se guarda al terminar de arrastrar, no en cada píxel
