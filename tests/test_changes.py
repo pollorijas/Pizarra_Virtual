@@ -312,7 +312,6 @@ def test_toolbar_uses_two_columns_when_screen_is_short(ctrl, qapp, monkeypatch):
     tb = ctrl.toolbar
     screen = tb._current_screen()
     real = screen.availableGeometry()
-    from pizarra_virtual.toolbar import COL_WIDTH
 
     short = QRect(real.left(), real.top(), real.width(), min(real.height(), 470))
     monkeypatch.setattr(type(screen), "availableGeometry", lambda self: short)
@@ -320,7 +319,7 @@ def test_toolbar_uses_two_columns_when_screen_is_short(ctrl, qapp, monkeypatch):
     assert tb.horizontal
     geo = tb.frameGeometry()
     assert geo.height() <= short.height() and geo.top() >= short.top() and geo.bottom() <= short.bottom()
-    assert geo.width() > 2 * COL_WIDTH  # dos columnas lado a lado
+    assert geo.width() > 2 * tb.col_width  # dos columnas lado a lado
     # plegar y desplegar sigue funcionando en dos columnas
     tb.toggle_collapsed()
     assert tb.height() < 60

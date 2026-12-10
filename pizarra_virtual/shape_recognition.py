@@ -139,7 +139,9 @@ def _is_axis_rectangle(poly: list[Point]) -> bool:
 
 
 def _polyline_stroke(stroke: StrokeItem, poly: list[Point], width: float) -> StrokeItem:
-    """Polígono de lados rectos dibujado como trazo uniforme (respeta las esquinas dibujadas)."""
+    """Polígono de lados rectos dibujado como trazo uniforme (respeta las esquinas dibujadas).
+    Usa siempre el pincel duro, como las figuras perfectas: la textura del lápiz o la pluma
+    se pierde a propósito para que el polígono quede limpio."""
     pts = []
     loop = poly + poly[:1]
     for a, b in zip(loop, loop[1:]):

@@ -5,6 +5,7 @@ lugar. Al terminar la cuenta regresiva parpadea en rojo («¡Tiempo!») y suena 
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Callable
 
@@ -27,8 +28,11 @@ QToolButton:hover { background: #454a53; }
 """
 
 
-def format_time(ms: float) -> str:
-    total = max(0, int(round(ms / 1000.0)))
+def format_time(ms: float, countdown: bool = True) -> str:
+    """mm:ss (o h:mm:ss). La cuenta regresiva redondea hacia arriba: marca 00:00 solo al terminar;
+    el cronómetro hacia abajo: marca 00:01 cuando ya pasó un segundo entero."""
+    secs = max(0.0, ms / 1000.0)
+    total = math.ceil(secs - 1e-6) if countdown else int(secs)
     h, rest = divmod(total, 3600)
     m, s = divmod(rest, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
@@ -114,7 +118,9 @@ class TimerWindow(QWidget):
     def text(self) -> str:
         if self.finished and self.mode == "down":
             return "¡Tiempo!" if int((self._now_ms() - self._finished_at) / 500) % 2 == 0 else "00:00"
-        return format_time(self.remaining_ms if self.mode == "down" else self.elapsed_ms)
+        if self.mode == "down":
+            return format_time(self.remaining_ms)
+        return format_time(self.elapsed_ms, countdown=False)
 
     # ------------------------------------------------------------------ acciones
     def start_countdown(self, seconds: float) -> None:
@@ -161,6 +167,8 @@ class TimerWindow(QWidget):
     def add_minutes(self, n: int) -> None:
         if self.mode != "down":
             return
+        if n < 0 and (self.finished or self.remaining_ms <= 10_000.0):
+            return  # quitar tiempo no puede alargarlo ni reanudar uno ya terminado
         # No baja de 10 segundos restantes
         self.total_ms = max(self.elapsed_ms + 10_000.0, self.total_ms + n * 60_000.0)
         if self.finished:
@@ -189,7 +197,7 @@ class TimerWindow(QWidget):
             if self._beeps < 3 and since >= self._beeps * 700:  # tres avisos sonoros
                 self._beeps += 1
                 self.beep()
-            if since > FLASH_MS:  # deja de parpadear y queda en rojo con 00:00
+            if since > FLASH_MS:  # deja de parpadear y queda en rojo con «¡Tiempo!»
                 self._timer.stop()
                 self.label.setText("¡Tiempo!")
                 return

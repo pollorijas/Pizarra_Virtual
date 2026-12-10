@@ -11,21 +11,29 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import random
+import re
+import shutil
 import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Siempre sin pantalla: las imágenes mueven el cursor (QCursor.setPos), que con una plataforma
+# real movería el ratón de verdad, y su tamaño no debe depender de la pantalla del equipo
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 WIN_FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 if sys.platform == "win32" and os.environ["QT_QPA_PLATFORM"].startswith("offscreen"):
     # En Windows el modo «offscreen» de Qt busca las fuentes en <Qt>/lib/fonts, carpeta que
     # PySide6 no incluye: sin esto no hay ninguna fuente y cada letra sale como un cuadrado.
     os.environ.setdefault("QT_QPA_FONTDIR", WIN_FONTS)
 
-from PySide6.QtCore import QMarginsF, QPoint, QPointF, QRect, QRectF, QSettings, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QBuffer, QEvent, QIODevice, QMarginsF, QPoint, QPointF, QRect, QRectF, QSettings, Qt, QUrl,
+)
 from PySide6.QtGui import (  # noqa: E402
-    QColor, QCursor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument,
+    QColor, QCursor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QImage, QKeyEvent, QLinearGradient, QPageLayout, QPageSize,
+    QPainter, QPdfWriter, QTextDocument,
 )
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -75,8 +83,6 @@ def _type(ctrl, ov, x, y, text, size, color, bold=False):
     ctrl.set_color(QColor(color))
     ctrl.set_text_bold(bold)
     QTest.mouseClick(ov, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(x, y))
-    from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QKeyEvent
     for ch in text:
         key = Qt.Key.Key_Return if ch == "\n" else 0
         QApplication.sendEvent(ctrl.toolbar, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier,
@@ -153,8 +159,6 @@ def _mosaic(images: list[QImage], cols: int, gap: int = 12) -> QImage:
 
 def _texto_editado(ctrl, ov, shot):
     """Un texto ya escrito abierto de nuevo para editarlo (marco discontinuo y cursor)."""
-    from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QKeyEvent
 
     ctrl.set_tool(Tool.TEXT)
     text = next(i for i in ctrl.items_for(ov.key) if getattr(i, "text", "") == "¡Importante!")
@@ -173,18 +177,32 @@ def _texto_editado(ctrl, ov, shot):
 
 
 def build_images() -> dict[str, QImage]:
-    from pizarra_virtual.app import Controller
-
     app = QApplication.instance() or QApplication([])
     app.setFont(ui_font())  # la misma letra que la aplicación en Windows (Segoe UI)
     tmp = tempfile.mkdtemp()
+    old_profile = os.environ.get("USERPROFILE")
     os.environ["USERPROFILE"] = tmp
+    try:
+        return _build_images(app, tmp)
+    finally:
+        if old_profile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = old_profile
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _build_images(app, tmp: str) -> dict[str, QImage]:
+    from pizarra_virtual.app import Controller
+
     settings = QSettings(os.path.join(tmp, "s.ini"), QSettings.Format.IniFormat)
     settings.setValue("basic_toolbar", "false")  # la barra completa (la básica tiene su propia imagen)
     ctrl = Controller(app, settings=settings, enable_hotkeys=False, enable_tray=False)
     ctrl.start()
     app.processEvents()
     ov = next(iter(ctrl.overlays.values()))
+    if ov.width() < W or ov.height() < H:  # los recortes de las imágenes saldrían con zonas vacías
+        raise ManualError(f"La pantalla virtual mide {ov.width()}x{ov.height()}: se necesitan al menos {W}x{H}")
     tb = ctrl.toolbar
     images: dict[str, QImage] = {"icono.png": icons.app_icon_image(144)}
 
@@ -270,7 +288,7 @@ def build_images() -> dict[str, QImage]:
 def _v14_images(ctrl, ov, app):
     """Formas perfectas (antes / después), selección, imagen pegada y temporizador."""
     from pizarra_virtual import render
-    from pizarra_virtual.items import StrokeItem
+    from pizarra_virtual.items import ImageItem, StrokeItem, TextItem, transformed
     from pizarra_virtual.shape_recognition import recognize
 
     # 1) Formas perfectas: a mano (izquierda) y reconocidas (derecha)
@@ -278,7 +296,7 @@ def _v14_images(ctrl, ov, app):
     tile.fill(QColor(255, 255, 255))
     p = QPainter(tile)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    rng = __import__("random").Random(3)
+    rng = random.Random(3)
 
     def hand(pts):
         return StrokeItem(Tool.PEN, (27, 63, 122, 255), 4,
@@ -291,7 +309,7 @@ def _v14_images(ctrl, ov, app):
         raw = hand(pts)
         render.draw_item(p, raw)
         shape = recognize(raw)
-        render.draw_item(p, __import__("pizarra_virtual.items", fromlist=["transformed"]).transformed(shape, dx=330))
+        render.draw_item(p, transformed(shape, dx=330))
     p.setPen(QColor(120, 120, 120))
     f = QFont()
     f.setPixelSize(40)
@@ -305,7 +323,8 @@ def _v14_images(ctrl, ov, app):
     zone = QRectF(440, 280, 300, 140)  # el recuadro azul con «¡Importante!»
     chosen = [i.uid for i in ctrl.items_for(ov.key)
               if getattr(i, "uid", None) and zone.contains(render.item_rect(i).center())]
-    assert chosen, "no hay nada que seleccionar en el ejemplo"
+    if not chosen:
+        raise ManualError("no hay nada que seleccionar en el ejemplo")
     ov.set_selection(chosen)
     app.processEvents()
     sel = _label(_crop(ov.grab().toImage()), "Seleccionar: mover y cambiar de tamaño")
@@ -315,7 +334,7 @@ def _v14_images(ctrl, ov, app):
     photo = QImage(360, 220, QImage.Format.Format_RGB32)
     g = QPainter(photo)
     g.setRenderHint(QPainter.RenderHint.Antialiasing)
-    sky = __import__("PySide6.QtGui", fromlist=["QLinearGradient"]).QLinearGradient(0, 0, 0, 220)
+    sky = QLinearGradient(0, 0, 0, 220)
     sky.setColorAt(0, QColor(120, 180, 240))
     sky.setColorAt(1, QColor(210, 235, 255))
     g.fillRect(photo.rect(), sky)
@@ -327,15 +346,12 @@ def _v14_images(ctrl, ov, app):
     g.drawEllipse(QRectF(270, 25, 55, 55))
     g.end()
     page = session.Page(background="white")
-    from pizarra_virtual.items import ImageItem
-    from PySide6.QtCore import QBuffer, QIODevice
     buf = QBuffer()
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
     photo.save(buf, "PNG")
     img_item = ImageItem(bytes(buf.data()), 60, 80, 360, 220)
     note = StrokeItem(Tool.PEN, (229, 57, 53, 255), 4,
                       points=[(330 + 45 * math.cos(k / 8), 52 + 45 * math.sin(k / 8) + 60, 4) for k in range(52)])
-    from pizarra_virtual.items import TextItem
     label = TextItem((229, 57, 53, 255), 26, 1.0, 440, 90, "el Sol", True)
     pasted = _label(_crop(session.render_page(page, [img_item, note, label], W, H, scale=1.0)),
                     "Imagen pegada (Ctrl+V) y anotada")
@@ -372,8 +388,6 @@ def _v15_images(ctrl, ov, app) -> dict[str, QImage]:
         ctrl.set_tool(Tool.NOTE)
         ctrl.set_size(26)
         QTest.mouseClick(ov, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(x, y))
-        from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QKeyEvent
         for ch in text:
             key = Qt.Key.Key_Return if ch == "\n" else 0
             QApplication.sendEvent(ctrl.toolbar, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier,
@@ -572,16 +586,29 @@ def build_pdf(out: str, images: dict[str, QImage]) -> str:
         "h3 { color: #2f6fd1; font-size: 12pt; margin-top: 10px; }"
         "th { text-align: left; }"
         "td, th, li, p { font-size: 10pt; }")
+    missing = sorted(set(re.findall(r'<img src="([^"]+)"', html)) - set(images))
+    if missing:
+        raise ManualError(f"El manual usa imágenes que no se generaron: {missing}")
     for name, img in images.items():
         doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), img)
     doc.setHtml(html)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    # Se borra el anterior: si no se pudiera escribir el nuevo (p. ej. el PDF está abierto en
+    # Windows), la comprobación no debe aprobar el manual viejo
+    try:
+        if os.path.exists(out):
+            os.remove(out)
+    except OSError as e:
+        raise ManualError(f"No se puede reemplazar {out}: {e}") from e
     writer = QPdfWriter(out)
     writer.setTitle(f"Pizarra Virtual {__version__} — Manual de usuario")
     writer.setCreator("Pizarra Virtual")
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
                                      QMarginsF(16, 14, 16, 14), QPageLayout.Unit.Millimeter))
     doc.print_(writer)
+    del writer  # cierra el archivo
+    if not os.path.exists(out) or os.path.getsize(out) == 0:
+        raise ManualError(f"No se pudo escribir {out}")
     return out
 
 
@@ -589,8 +616,8 @@ def verify_pdf(path: str) -> str:
     """Lee el PDF generado y comprueba que su texto es real (no cajas sin letras)."""
     try:
         import pypdf
-    except ImportError:
-        return "pypdf no instalado: se omite la lectura del PDF"
+    except ImportError as e:
+        raise ManualError("Falta pypdf (pip install -r requirements-dev.txt): no se puede comprobar el PDF") from e
     reader = pypdf.PdfReader(path)
     text = " ".join(
         " ".join((page.extract_text() or "").split()) for page in reader.pages)
@@ -615,14 +642,15 @@ def main() -> int:
     except ManualError as e:
         print("ERROR:", e, file=sys.stderr)
         return 1
-    images = build_images()
-    if args.images:
-        os.makedirs(args.images, exist_ok=True)
-        for name, img in images.items():
-            img.save(os.path.join(args.images, name))
-    path = build_pdf(args.out, images)
-    print("Manual generado:", path, os.path.getsize(path), "bytes")
     try:
+        images = build_images()
+        if args.images:
+            os.makedirs(args.images, exist_ok=True)
+            for name, img in images.items():
+                if not img.save(os.path.join(args.images, name)):
+                    raise ManualError(f"No se pudo guardar la imagen {name}")
+        path = build_pdf(args.out, images)
+        print("Manual generado:", path, os.path.getsize(path), "bytes")
         print("Comprobación:", verify_pdf(path))
     except ManualError as e:
         print("ERROR:", e, file=sys.stderr)

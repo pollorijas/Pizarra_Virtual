@@ -321,7 +321,7 @@ class Ruler(Instrument):
         ppcm = self.ppcm
         mm = ppcm >= 25  # milímetros solo si quedan separados
         half = ppcm >= 12
-        label_step = next(s for s in (1, 2, 5, 10, 20) if s * ppcm >= 22)
+        label_step = next((s for s in (1, 2, 5, 10, 20) if s * ppcm >= 22), 20)
         fpx = max(9.0, min(17.0, W * 0.19))
         p.setFont(_font(fpx))
         fm = QFontMetricsF(p.font())
@@ -386,7 +386,10 @@ class Protractor(Instrument):
 
     def knobs(self, k: float) -> dict[str, QPointF]:
         r, R, y = KNOB * k, self.radius, self.base(k) / 2
-        return {"close": QPointF(-R + r + 8, y), "resize": QPointF(R - 3 * r - 16, y),
+        resize = R - 3 * r - 16
+        # (con un transportador pequeño y botones grandes, cerrar no se monta sobre cambiar tamaño)
+        close = min(-R + r + 8, resize - 2 * r - 4)
+        return {"close": QPointF(close, y), "resize": QPointF(resize, y),
                 "rotate": QPointF(R - r - 8, y), "needle": self.needle_tip(k)}
 
     def press(self, part: str, pos: QPointF) -> None:
@@ -541,9 +544,13 @@ class Compass(Instrument):
         h, q = self.hinge(), QPointF(self.radius, 0)
         if _dist(local, self.knobs(k)["close"]) <= KNOB * k * 1.3:
             return "close"
-        if _dist(local, q) <= 18 * k:
+        on_tip = _dist(local, q) <= 18 * k
+        on_body = _dist(local, h) <= 16 * k or _dist(local, QPointF(0, 0)) <= 16 * k
+        if on_tip and on_body:  # compás muy cerrado: lo más cercano (la aguja sigue al alcance)
+            return "draw" if _dist(local, q) < _dist(local, QPointF(0, 0)) else "move"
+        if on_tip:
             return "draw"  # la punta del lápiz: girarla dibuja
-        if _dist(local, h) <= 16 * k or _dist(local, QPointF(0, 0)) <= 16 * k:
+        if on_body:
             return "move"
         if _seg_dist(local, h, q) <= 11 * k:
             return "open"  # la pata del lápiz: abre o cierra el compás
@@ -586,7 +593,7 @@ class Compass(Instrument):
         for i in range(1, n + 1):
             a = math.radians(a0 + start + (end - start) * i / n)
             pts.append(QPointF(self.x + self.radius * math.cos(a), self.y + self.radius * math.sin(a)))
-        self.angle = a0 + end
+        self.angle = _wrap(a0 + end)
         return pts
 
     @property
@@ -599,7 +606,11 @@ class Compass(Instrument):
     def bounds(self, k: float) -> QRectF:
         r = self.radius + 30 * k
         legs = super().bounds(k)
-        return legs.united(QRectF(self.x - r, self.y - r, 2 * r, 2 * r))
+        out = legs.united(QRectF(self.x - r, self.y - r, 2 * r, 2 * r))
+        # La etiqueta del radio (y los grados) se dibuja junto a las patas: también se repinta
+        for c in (self.to_canvas(QPointF(self.radius / 2, 26 * k)), self.to_canvas(QPointF(self.radius / 2, 0))):
+            out = out.united(QRectF(c.x() - 130 * k, c.y() - 22 * k, 260 * k, 44 * k))
+        return out
 
     def paint(self, p: QPainter, k: float) -> None:
         h, r = self.hinge(), self.radius

@@ -23,6 +23,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # La versión se pasa por variable de entorno (nunca se pega dentro del script)
+      TAG: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
 
@@ -30,17 +34,33 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Comprobar versión, notas y registro de cambios (solo al publicar)
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
         shell: pwsh
         run: |
-          $tag = "${{ inputs.version || github.ref_name }}"
-          if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "La versión debe tener la forma vX.Y.Z (recibido: ${tag})" }
-          $ver = $Matches[1]
-          $code = (Select-String -Path pizarra_virtual/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          $tag = $env:TAG
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') { throw "La versión debe tener la forma vX.Y.Z (recibido: ${tag})" }
+          $ver = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+          $tuple = "($($Matches[1]), $($Matches[2]), $($Matches[3]), 0)"
+          $found = Select-String -Path pizarra_virtual/__init__.py -Pattern '__version__ = "(.+)"'
+          if (-not $found) { throw "No se encontró __version__ en pizarra_virtual/__init__.py" }
+          $code = $found.Matches[0].Groups[1].Value
           if ($code -ne $ver) { throw "pizarra_virtual/__init__.py dice ${code} pero se quiere publicar ${ver}" }
-          if (-not (Select-String -Path version_info.txt -SimpleMatch "'${ver}.0'" -Quiet)) { throw "version_info.txt no está en ${ver}" }
+          foreach ($need in @("filevers=${tuple}", "prodvers=${tuple}", "'FileVersion', '${ver}.0'", "'ProductVersion', '${ver}.0'")) {
+            if (-not (Select-String -Path version_info.txt -SimpleMatch $need -Quiet)) { throw "version_info.txt no está en ${ver} (falta ${need})" }
+          }
+          # Si la etiqueta ya existe, debe apuntar a este commit (si no, el .zip sería de otro código)
+          $refs = git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}"
+          if ($refs) {
+            $line = $refs | Where-Object { $_ -match '\^\{\}$' } | Select-Object -First 1  # etiqueta anotada
+            if (-not $line) { $line = $refs | Select-Object -First 1 }
+            $sha = ($line -split '\s+')[0]
+            if ($sha -ne $env:GITHUB_SHA) { throw "La etiqueta ${tag} ya existe y apunta a ${sha}, no a ${env:GITHUB_SHA}" }
+          }
           if (-not (Test-Path "notas/${tag}.md")) { throw "Faltan las notas de la release: notas/${tag}.md" }
           if (-not (Select-String -Path CHANGELOG.md -SimpleMatch "## [${ver}]" -Quiet)) { throw "CHANGELOG.md no tiene la sección ## [${ver}]" }
           Write-Host "Versión ${ver}: código, notas y CHANGELOG coinciden"
@@ -85,9 +105,12 @@ jobs:
 
       - name: Autodiagnóstico del .exe
         shell: pwsh
+        timeout-minutes: 5
         run: |
-          $p = Start-Process -FilePath "dist\PizarraVirtual.exe" -ArgumentList "--selftest" -Wait -PassThru
-          Get-Content "$env:LOCALAPPDATA\PizarraVirtual\pizarra.log"
+          $p = Start-Process -FilePath "dist\PizarraVirtual.exe" -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "El autodiagnóstico no terminó en 2 minutos" }
+          $log = "$env:LOCALAPPDATA\PizarraVirtual\pizarra.log"
+          if (Test-Path $log) { Get-Content $log } else { Write-Host "No se encontró el registro $log" }
           if ($p.ExitCode -ne 0) { throw "El autodiagnóstico falló (código $($p.ExitCode))" }
 
       - name: Generar el manual de usuario (PDF)
@@ -98,8 +121,8 @@ jobs:
       - name: Empaquetar en .zip (ejecutable + manual)
         shell: pwsh
         run: |
-          $ver = "${{ inputs.version || github.ref_name }}"
-          if (-not $ver.StartsWith("v")) { $ver = "dev" }
+          $ver = $env:TAG
+          if ($ver -notmatch '^v\d+\.\d+\.\d+$') { $ver = "dev" }
           $zip = "dist/PizarraVirtual-$ver.zip"
           Compress-Archive -Path "dist/PizarraVirtual.exe", "dist/Manual de usuario.pdf" -DestinationPath $zip -Force
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -132,12 +155,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $current = "${{ inputs.version }}"
-          $tags = gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName'
+          $current = $env:TAG
+          $repo = $env:GITHUB_REPOSITORY
+          $tags = gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[].tag_name'
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo obtener la lista de releases" }
           foreach ($t in $tags) {
             if ($t -and $t -ne $current) {
               Write-Host "Eliminando release $t"
-              gh release delete $t --repo "${{ github.repository }}" --yes --cleanup-tag
+              gh release delete $t --repo $repo --yes --cleanup-tag
             }
           }
-          gh release list --repo "${{ github.repository }}"
+          gh release list --repo $repo --limit 1000

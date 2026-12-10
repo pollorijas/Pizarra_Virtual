@@ -17,7 +17,7 @@ VSVersionInfo(
         StringStruct('FileDescription', 'Pizarra Virtual - dibujo sobre el escritorio'),
         StringStruct('FileVersion', '1.5.4.0'),
         StringStruct('InternalName', 'PizarraVirtual'),
-        StringStruct('LegalCopyright', 'Licencia GPL-2.0'),
+        StringStruct('LegalCopyright', '© 2026 pollorijas. Licencia GPL-2.0'),
         StringStruct('OriginalFilename', 'PizarraVirtual.exe'),
         StringStruct('ProductName', 'Pizarra Virtual'),
         StringStruct('ProductVersion', '1.5.4.0')

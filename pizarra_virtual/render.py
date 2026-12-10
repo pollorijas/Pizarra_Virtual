@@ -5,7 +5,9 @@ propio devicePixelRatio, así que el resultado es nítido con cualquier escalado
 
 Los trazos se dibujan segmento a segmento. El mismo código se usa para el
 dibujo en vivo (incremental) y para volver a renderizar el historial
-(deshacer/rehacer, cambio de DPI), por lo que el resultado es idéntico.
+(deshacer/rehacer, cambio de DPI), por lo que el resultado es idéntico. La
+excepción es la pluma: en vivo se pinta por piezas y al soltarla se afina y se
+vuelve a dibujar como un único contorno (``finalize_pen``), que es lo que queda.
 """
 from __future__ import annotations
 
@@ -20,7 +22,10 @@ from PySide6.QtGui import (
     QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient,
 )
 
-from .items import ClearItem, CoverItem, GroupItem, ImageItem, NoteItem, ShapeItem, StampItem, StrokeItem, TextItem
+from .items import (
+    DRAWABLE, ClearItem, CoverItem, GroupItem, ImageItem, NoteItem, ShapeItem, StampItem, StrokeItem, TextItem,
+    is_eraser_item,
+)
 from .tools import FILLABLE_SHAPES, LINEAR_SHAPES, POLYGON_SIDES, BrushType, Tool
 
 NIB_ANGLE = math.radians(40)      # ángulo de la punta caligráfica
@@ -162,7 +167,8 @@ def _soft_segment(p, x0, y0, w0, x1, y1, w1, color, state: StrokeState, first: b
     dist = math.hypot(x1 - x0, y1 - y0)
     if not 0 < dist < 1e7:  # (también NaN o infinito: nunca un bucle sin fin)
         return
-    t = spacing - state.carry
+    # (si el ancho bajó, lo que quedaba puede superar el nuevo paso: nunca detrás del inicio)
+    t = max(0.0, spacing - state.carry)
     last = None
     while t <= dist:
         f = t / dist
@@ -503,7 +509,10 @@ def stroke_rect(item: StrokeItem) -> QRectF:
         return QRectF()
     xs = [pt[0] for pt in item.points]
     ys = [pt[1] for pt in item.points]
-    m = max(pt[2] for pt in item.points) / 2 + 4
+    wmax = max(pt[2] for pt in item.points)
+    m = wmax / 2 + 4
+    if item.tool == Tool.BRUSH and item.brush == BrushType.AIRBRUSH:
+        m += max(0.55, wmax / 45.0)  # el radio de las gotas (como en segment_rect)
     return QRectF(min(xs) - m, min(ys) - m, max(xs) - min(xs) + 2 * m, max(ys) - min(ys) + 2 * m)
 
 
@@ -555,7 +564,8 @@ def draw_shape(p: QPainter, item: ShapeItem) -> None:
         p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
     elif tool == Tool.ARROW:
         length = math.hypot(x2 - x1, y2 - y1)
-        if length < 0.5:
+        if length < 0.5:  # sin largo: un punto, como una línea de largo cero
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
             return
         head = min(arrow_head_length(w), length)
         if length > head * 0.6:
@@ -759,6 +769,19 @@ def text_font(item: TextItem) -> QFont:
     return f
 
 
+MAX_TEXT_CHARS = 20000  # un texto más largo no cabe en pantalla y haría lenta cada tecla
+
+
+def pasteable_text(pasted: str, current: int = 0) -> str:
+    """Texto pegado listo para insertar: saltos de línea normalizados, tabuladores como espacios,
+    sin caracteres de control (sí los de formato, como el que une emojis compuestos) y sin pasar
+    de MAX_TEXT_CHARS en total (``current`` es el largo que ya tiene el texto)."""
+    pasted = pasted.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    out = "".join(ch for ch in pasted
+                  if ch == "\n" or ch.isprintable() or unicodedata.category(ch) == "Cf")
+    return out[:max(0, MAX_TEXT_CHARS - current)]
+
+
 def text_lines(item: TextItem) -> list[str]:
     return item.text.split("\n") if item.text else [""]
 
@@ -836,15 +859,6 @@ def apply_erasers(p: QPainter, erasers) -> None:
     p.restore()
 
 
-def text_ink_near(item, erasers, pos: QPointF, radius: float) -> bool:
-    """¿Queda tinta visible de este elemento (tras las gomas) a menos de ``radius`` del punto?
-
-    Así un texto borrado con la goma deja de poder abrirse para editarlo, y en uno borrado a
-    medias solo cuenta la parte que todavía se ve. Sirve para cualquier elemento (selección).
-    """
-    return ink_near(item, erasers, pos, radius)
-
-
 def erasers_touching(erasers, rect: QRectF) -> list:
     """Solo las gomas que pasan por ``rect`` (las demás no cambian nada ahí y dibujarlas es lento)."""
     return [e for e in erasers if stroke_rect(e).intersects(rect)]
@@ -859,6 +873,20 @@ def _alpha_bytes(img: QImage) -> bytes:
 
 
 VISIBLE_MAX_SIDE = 1500  # px: lado máximo de la imagen con la que se comprueba si algo se ve
+
+
+def _opaque(item):
+    """El elemento a opacidad completa (para ver si queda tinta, sin importar su opacidad)."""
+    if isinstance(item, GroupItem):
+        return replace(item, items=[_opaque(sub) for sub in item.items])
+    return replace(item, opacity=1.0) if hasattr(item, "opacity") else item
+
+
+def _ink_threshold(item, base: int) -> int:
+    """Alfa a partir del cual hay tinta: con un color casi transparente, proporcional a él."""
+    rgba = getattr(item, "rgba", None)
+    alpha = rgba[3] if rgba is not None and len(rgba) > 3 else 255
+    return max(4, min(base, int(alpha * 0.4)))
 
 
 def item_visible(item, erasers) -> bool:
@@ -880,37 +908,45 @@ def item_visible(item, erasers) -> bool:
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(k, k)
     p.translate(-rect.left(), -rect.top())
-    draw_item(p, replace(item, opacity=1.0))
+    draw_item(p, _opaque(item))
     apply_erasers(p, erasers)
     p.end()
-    return max(_alpha_bytes(img)) > 30
+    return max(_alpha_bytes(img)) > _ink_threshold(item, 30)
 
 
 def ink_near(item, erasers, pos: QPointF, radius: float) -> bool:
+    """¿Queda tinta visible de este elemento (tras las gomas) a menos de ``radius`` del punto?
+
+    Así un texto borrado con la goma deja de poder abrirse para editarlo, y en uno borrado a
+    medias solo cuenta la parte que todavía se ve. Sirve para cualquier elemento (selección).
+    """
     if erasers is None:
         return False
     side = int(math.ceil(2 * radius)) + 2
     area = QRectF(pos.x() - side / 2, pos.y() - side / 2, side, side)
+    if not item_rect(item).intersects(area):
+        return False  # lejos: no hace falta dibujarlo
+    thr = _ink_threshold(item, 40)
     img = QImage(side, side, QImage.Format.Format_Alpha8)
     img.fill(0)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.translate(side / 2 - pos.x(), side / 2 - pos.y())
-    draw_item(p, replace(item, opacity=1.0))
+    draw_item(p, _opaque(item))
     apply_erasers(p, erasers_touching(list(getattr(item, "mask", [])) + list(erasers), area))
     p.end()
     data = _alpha_bytes(img)
-    if max(data) <= 40:
+    if max(data) <= thr:
         return False
     stride = side
     c = side / 2
     r2 = radius * radius
     for y in range(side):
         row = data[y * stride:y * stride + side]
-        if max(row) <= 40:
+        if max(row) <= thr:
             continue
         for x in range(side):
-            if row[x] > 40 and (x - c) ** 2 + (y - c) ** 2 <= r2:
+            if row[x] > thr and (x - c) ** 2 + (y - c) ** 2 <= r2:
                 return True
     return False
 
@@ -972,11 +1008,13 @@ def draw_text(p: QPainter, item: TextItem) -> None:
         draw_note_paper(p, item)
     font = text_font(item)
     fm = QFontMetricsF(font)
+    p.save()  # (no deja la fuente ni la pluma cambiadas a quien dibuja después)
     p.setFont(font)
     p.setPen(item_color(item))
     for i, line in enumerate(text_lines(item)):
         if line:
             p.drawText(QPointF(item.x, item.y + fm.ascent() + i * fm.lineSpacing()), line)
+    p.restore()
 
 
 # --------------------------------------------------------------------------- pautas de fondo
@@ -1120,9 +1158,15 @@ def _badge(p: QPainter, c: QPointF, r: float, fill: QColor, text: str) -> None:
     f = QFont()
     f.setFamilies(TEXT_FAMILIES)
     f.setBold(True)
-    f.setPixelSize(max(6, int(r * (1.15 if len(text) < 2 else 0.9 if len(text) < 3 else 0.7))))
+    size = max(6, int(r * (1.15 if len(text) < 2 else 0.9 if len(text) < 3 else 0.7)))
+    f.setPixelSize(size)
+    while size > 6 and QFontMetricsF(f).horizontalAdvance(text) > 1.7 * r:  # que quepa en el círculo
+        size -= 1
+        f.setPixelSize(size)
     p.setFont(f)
-    p.setPen(QColor(255, 255, 255))
+    # Número oscuro sobre un color claro (blanco, amarillo...), blanco sobre uno oscuro
+    light = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue() > 170
+    p.setPen(QColor(40, 40, 40) if light else QColor(255, 255, 255))
     p.drawText(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, text)
 
 
@@ -1187,6 +1231,8 @@ def image_of(item: ImageItem) -> QImage:
         _IMAGE_CACHE.move_to_end(key)
         return img
     img = QImage.fromData(key)
+    if img.sizeInBytes() > IMAGE_CACHE_BYTES:
+        return img  # más grande que toda la caché: no desplaza a las demás
     _IMAGE_CACHE[key] = img
     total = sum(i.sizeInBytes() for i in _IMAGE_CACHE.values())
     while total > IMAGE_CACHE_BYTES and len(_IMAGE_CACHE) > 1:  # se descartan las más antiguas
@@ -1284,8 +1330,7 @@ def item_rect(item) -> QRectF:
     return QRectF()
 
 
-def is_eraser(item) -> bool:
-    return isinstance(item, StrokeItem) and item.tool == Tool.ERASER
+is_eraser = is_eraser_item  # (un solo criterio para todo el programa)
 
 
 def apply_item_to_canvas(canvas: QImage, layer: QImage, item) -> None:
@@ -1309,6 +1354,8 @@ def apply_item_to_canvas(canvas: QImage, layer: QImage, item) -> None:
         draw_item(p, item)
         p.end()
         return
+    if not isinstance(item, DRAWABLE):
+        return  # ediciones (mover, borrar, editar texto...): se aplican al resolver el historial
     rect = item_rect(item).adjusted(-2, -2, 2, 2)
     p = QPainter(layer)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1325,9 +1372,3 @@ def apply_item_to_canvas(canvas: QImage, layer: QImage, item) -> None:
     p.fillRect(rect, Qt.GlobalColor.transparent)
     p.end()
 
-
-__all__ = [
-    "StrokeState", "draw_segment", "segment_rect", "draw_stroke", "draw_shape", "shape_rect",
-    "draw_item", "item_rect", "constrain_shape", "is_eraser", "ClearItem", "apply_item_to_canvas",
-    "draw_pattern", "draw_text", "text_box", "text_caret",
-]

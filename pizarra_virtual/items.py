@@ -184,6 +184,9 @@ def is_eraser_item(item) -> bool:
 
 def transformed(item, dx: float = 0.0, dy: float = 0.0, scale: float = 1.0, ox: float = 0.0, oy: float = 0.0):
     """Copia del elemento escalada respecto a (ox, oy) y desplazada (dx, dy). Conserva el uid."""
+    if not (0 < scale < 1e6):  # (también NaN): una escala nula o negativa no tiene sentido
+        scale = 1.0
+
     def f(x, y):
         return ox + (x - ox) * scale + dx, oy + (y - oy) * scale + dy
 
@@ -223,11 +226,20 @@ def resolve_items(items, exclude_uid=None, bounds=None) -> list:
       uno se lleva en ``mask`` las gomas que lo afectaban: lo borrado sigue borrado.
     - DuplicateItem añade copias (con las mismas partes borradas) al final.
     - DeleteItem los quita.
+    - ClearItem («Borrar todo»): lo anterior ya no se ve, así que no se devuelve.
+    - Un texto o una nota que se quedan sin texto desaparecen (como al borrar todo lo escrito).
     ``exclude_uid`` (un uid o un conjunto) oculta elementos que se dibujan aparte (en edición).
     ``bounds(item) -> QRectF`` (si se da) limita la goma que se lleva cada elemento a la que lo toca.
     No modifica los elementos del historial: los cambios se hacen sobre copias.
     """
     out: list = []
+    rects: dict[int, object] = {}  # rectángulo de cada goma (se calcula una vez por llamada)
+
+    def rect_of(e):
+        r = rects.get(id(e))
+        if r is None:
+            r = rects[id(e)] = bounds(e)
+        return r
 
     def find(uid):
         for i in range(len(out) - 1, -1, -1):
@@ -245,7 +257,7 @@ def resolve_items(items, exclude_uid=None, bounds=None) -> list:
         erasers = [i for i in later if is_eraser_item(i)]
         if erasers and bounds is not None:  # solo las que lo tocan: las demás no cambian nada
             area = bounds(out[idx])
-            erasers = [e for e in erasers if bounds(e).intersects(area)]
+            erasers = [e for e in erasers if rect_of(e).intersects(area)]
         return own + erasers
 
     for item in flatten(items):
@@ -253,17 +265,20 @@ def resolve_items(items, exclude_uid=None, bounds=None) -> list:
             i = find(item.uid)
             if i >= 0:
                 dx, dy = item.text.x - out[i].x, item.text.y - out[i].y
+                # (el uid es siempre el de la edición: las siguientes ediciones lo buscan por él)
                 if abs(dx) < 1e-9 and abs(dy) < 1e-9:
-                    out[i] = replace(item.text, mask=list(getattr(out[i], "mask", [])))
+                    out[i] = replace(item.text, uid=item.uid, mask=list(getattr(out[i], "mask", [])))
                 else:
                     # Arrastrado mientras se editaba: como al moverlo con Seleccionar, lo borrado
                     # viaja con él (su goma y la posterior) y pasa delante de todo.
                     mask = carried(i)
                     del out[i]
                     if mask is not None:
-                        out.append(replace(item.text, mask=[transformed(m, dx, dy) for m in mask]))
+                        out.append(replace(item.text, uid=item.uid,
+                                           mask=[transformed(m, dx, dy) for m in mask]))
         elif isinstance(item, (TransformItem, DuplicateItem)):
-            idxs = sorted(i for i in (find(u) for u in item.uids) if i >= 0)
+            # (sin repetir: un uid repetido movería dos veces el mismo elemento y borraría otro)
+            idxs = sorted({i for i in (find(u) for u in item.uids) if i >= 0})
             moved = []
             for i in idxs:
                 mask = carried(i)
@@ -283,6 +298,8 @@ def resolve_items(items, exclude_uid=None, bounds=None) -> list:
         elif isinstance(item, DeleteItem):
             gone = set(item.uids)
             out = [o for o in out if getattr(o, "uid", None) not in gone]
+        elif isinstance(item, ClearItem):
+            out = [item]  # lo anterior ya no se ve: no hace falta dibujarlo para luego borrarlo
         else:
             out.append(item)
     hidden = {exclude_uid} if isinstance(exclude_uid, str) else set(exclude_uid or ())

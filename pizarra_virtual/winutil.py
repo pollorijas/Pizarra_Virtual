@@ -150,12 +150,14 @@ def known_folder(folder_id: str) -> str | None:
         shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
                                                  ctypes.POINTER(ctypes.c_wchar_p)]
         shell32.SHGetKnownFolderPath.restype = ctypes.c_long
-        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
-            return None
         try:
+            # (la memoria se libera también si falla: la API puede haberla reservado)
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
+                return None
             return out.value or None
         finally:
-            ctypes.windll.ole32.CoTaskMemFree(out)
+            if out.value is not None:
+                ctypes.windll.ole32.CoTaskMemFree(out)
     except Exception:  # pragma: no cover
         log.exception("No se pudo obtener la carpeta conocida %s", folder_id)
         return None
@@ -164,7 +166,7 @@ def known_folder(folder_id: str) -> str | None:
 def bring_to_foreground(hwnd: int) -> bool:
     """Activa la ventana aunque Windows haya pasado el foco a otra aplicación (p. ej. al ocultar
     la barra durante una captura). No hace nada si la ventana activa ya es de este programa.
-    Devuelve True si tuvo que forzarlo."""
+    Devuelve True si tuvo que forzarlo y Windows lo aceptó."""
     if not IS_WINDOWS or not hwnd:
         return False
     try:
@@ -180,12 +182,14 @@ def bring_to_foreground(hwnd: int) -> bool:
         me = kernel32.GetCurrentThreadId()
         attached = bool(fg_thread) and fg_thread != me and bool(user32.AttachThreadInput(me, fg_thread, True))
         try:
-            user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            done = bool(user32.SetForegroundWindow(wintypes.HWND(hwnd)))
             user32.SetFocus(wintypes.HWND(hwnd))
         finally:
             if attached:
                 user32.AttachThreadInput(me, fg_thread, False)
-        return True
+        if not done:
+            log.info("Windows no permitió activar la ventana")
+        return done
     except Exception:  # pragma: no cover
         log.exception("No se pudo activar la ventana")
         return False

@@ -6,14 +6,14 @@ __pycache__/
 .eggs/
 .venv/
 venv/
-env/
+/env/
 .python-version
 
 # --- PyInstaller ---
 # (PizarraVirtual.spec SÍ se versiona; solo se ignoran las salidas de compilación)
-build/
-dist/
-*.manifest
+/build/
+/dist/
+/*.manifest
 warn-*.txt
 xref-*.html
 
@@ -34,4 +34,6 @@ Desktop.ini
 
 # Capturas generadas por las pruebas nativas de Windows
 test-screens/
+
+# Informes de revisión de la orquesta (locales)
 .orquesta/

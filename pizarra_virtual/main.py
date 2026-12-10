@@ -19,11 +19,14 @@ def _log_dir() -> str:
 
 
 def setup_logging() -> str | None:
+    """Registro en ``pizarra.log``. Se abre añadiendo al final: una segunda instancia (o el
+    autodiagnóstico) no borra el registro de la que ya está abierta. La instancia que arranca de
+    verdad lo vacía después con ``restart_log_file`` (así no crece sin fin)."""
     handlers: list[logging.Handler] = []
     path = None
     try:
         path = os.path.join(_log_dir(), "pizarra.log")
-        handlers.append(logging.FileHandler(path, encoding="utf-8", mode="w"))
+        handlers.append(logging.FileHandler(path, encoding="utf-8", mode="a"))
     except OSError:
         pass
     if sys.stderr is not None:  # en el .exe sin consola stderr es None
@@ -96,15 +99,35 @@ def _install_excepthook() -> None:
     sys.excepthook = _report_error
 
 
+def restart_log_file() -> None:
+    """Empieza el registro de cero (solo la instancia que se queda abierta)."""
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        if isinstance(h, logging.FileHandler):
+            try:
+                new = logging.FileHandler(h.baseFilename, encoding="utf-8", mode="w")
+            except OSError:
+                continue
+            new.setFormatter(h.formatter)
+            new.setLevel(h.level)
+            root.removeHandler(h)
+            h.close()
+            root.addHandler(new)
+
+
 def _install_translations(app) -> None:
     """Traduce los diálogos estándar de Qt (selector de color, etc.) al español."""
     from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 
     path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    loaded = []
     for name in ("qtbase", "qt"):
         tr = QTranslator(app)
         if tr.load(QLocale("es"), name, "_", path):
             app.installTranslator(tr)
+            loaded.append(name)
+    if not loaded:
+        log.warning("No se encontraron las traducciones de Qt en %s: los diálogos saldrán en inglés", path)
 
 
 ALREADY_RUNNING_MS = 10000  # el aviso se cierra solo: este segundo proceso nunca queda abierto
@@ -159,8 +182,13 @@ def main(argv: list[str] | None = None) -> int:
     lock = QLockFile(os.path.join(QDir.tempPath(), "pizarra_virtual.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        _already_running(app)
-        return 0
+        if lock.error() == QLockFile.LockError.LockFailedError:  # otra instancia lo tiene
+            _already_running(app)
+            return 0
+        # No se pudo crear el bloqueo (carpeta temporal sin permisos...): se arranca igual
+        log.warning("No se pudo comprobar si ya hay otra instancia (error %s)", lock.error())
+    restart_log_file()
+    log.info("%s %s iniciando (Python %s, %s)", APP_NAME, __version__, sys.version.split()[0], sys.platform)
 
     ctrl = Controller(app)
     ctrl.start()

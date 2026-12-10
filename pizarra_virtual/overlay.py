@@ -81,6 +81,8 @@ SPOTLIGHT_RECT_W, SPOTLIGHT_RECT_H = 1.9, 0.5
 def spotlight_rect(center: QPointF, radius: float) -> QRectF:
     w, h = radius * SPOTLIGHT_RECT_W, radius * SPOTLIGHT_RECT_H
     return QRectF(center.x() - w, center.y() - h, 2 * w, 2 * h)
+
+
 CURTAIN_COLOR = QColor(30, 32, 38)
 CURTAIN_GRAB = 22                 # px alrededor del borde de la cortina para arrastrarla
 CURTAIN_HINTS = {"top": "▼ arrastra o ↓ ↑", "bottom": "▲ arrastra o ↑ ↓",
@@ -92,6 +94,9 @@ KEY_FADE_MS = 400                 # ...y cuánto tarda en desvanecerse
 KEY_MAX = 4                       # teclas visibles a la vez
 HALO_RADIUS = 24
 RIPPLE_MS = 450
+LASER_MAX_POINTS = 3000           # puntos que guarda la estela del láser (los últimos)
+LASER_TRIM = 500                  # ...y se descartan de a tantos
+WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
 LASER_HOLD_MS = 900               # la tinta del láser permanece este tiempo tras soltar...
 LASER_FADE_MS = 700               # ...y luego se desvanece en este tiempo
 CARET_BLINK_MS = 530
@@ -99,6 +104,11 @@ CARET_BLINK_MS = 530
 
 def now_ms() -> float:
     return time.monotonic() * 1000.0
+
+
+def _same_item(a, b) -> bool:
+    """¿Es el mismo elemento ya dibujado? (resolver el historial crea copias de lo editado)"""
+    return a is b or (type(a) is type(b) and a == b and getattr(a, "mask", None) == getattr(b, "mask", None))
 
 
 def _new_image(size: QSize, dpr: float) -> QImage:
@@ -109,13 +119,14 @@ def _new_image(size: QSize, dpr: float) -> QImage:
 
 
 class LaserTrail:
-    __slots__ = ("points", "color", "size", "released")
+    __slots__ = ("points", "color", "size", "released", "_box")
 
     def __init__(self, pos: QPointF, color: QColor, size: float):
         self.points = [QPointF(pos)]
         self.color = QColor(color)
         self.size = size
         self.released: float | None = None
+        self._box = (pos.x(), pos.y(), pos.x(), pos.y())  # (se actualiza al añadir: rect() es barato)
 
     def alpha(self, now: float) -> float:
         if self.released is None:
@@ -124,10 +135,22 @@ class LaserTrail:
         return 1.0 if age <= 0 else max(0.0, 1.0 - age / LASER_FADE_MS)
 
     def rect(self) -> QRectF:
-        xs = [p.x() for p in self.points]
-        ys = [p.y() for p in self.points]
+        x0, y0, x1, y1 = self._box
         m = self.size * 2 + 4
-        return QRectF(min(xs) - m, min(ys) - m, max(xs) - min(xs) + 2 * m, max(ys) - min(ys) + 2 * m)
+        return QRectF(x0 - m, y0 - m, x1 - x0 + 2 * m, y1 - y0 + 2 * m)
+
+    def add(self, pos: QPointF) -> None:
+        """Añade un punto. La estela guarda solo los últimos LASER_MAX_POINTS: un láser muy
+        largo no se vuelve cada vez más lento (lo más antiguo deja de verse)."""
+        self.points.append(QPointF(pos))
+        if len(self.points) > LASER_MAX_POINTS + LASER_TRIM:
+            del self.points[:LASER_TRIM]
+            xs = [p.x() for p in self.points]
+            ys = [p.y() for p in self.points]
+            self._box = (min(xs), min(ys), max(xs), max(ys))
+        else:
+            x0, y0, x1, y1 = self._box
+            self._box = (min(x0, pos.x()), min(y0, pos.y()), max(x1, pos.x()), max(y1, pos.y()))
 
 
 class Overlay(QWidget):
@@ -176,6 +199,9 @@ class Overlay(QWidget):
         self._sel_t = (0.0, 0.0, 1.0)  # (dx, dy, escala) del arrastre en curso
         self._lasso: list[QPointF] = []
         self._sel_img: QImage | None = None  # vista previa de lo que se mueve
+        self._sel_items: list = []  # lo seleccionado, mientras se arrastra
+        self._wheel_acc = 0  # rueda acumulada (alta resolución) hasta una muesca
+        self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
         self._text_drag: tuple[QPointF, float, float] | None = None  # (inicio, x, y) al arrastrar un texto
         self._state: render.StrokeState | None = None
         self._checkpoint: tuple[list, QImage] | None = None  # (elementos ya dibujados, lienzo)
@@ -259,6 +285,8 @@ class Overlay(QWidget):
         need = QSize(max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr)))
         if self.canvas.isNull() or self.canvas.size() != need or abs(self._dpr - dpr) > 1e-6:
             self.finish_current()  # (cambio de resolución o escala: lo que se escribía no se pierde)
+            if self._sel_img is not None:  # una selección a medio mover vuelve a su sitio
+                self._cancel_sel_drag(rebuild=False)
             self._dpr = dpr
             self.canvas = _new_image(need, dpr)
             self._checkpoint = None
@@ -316,12 +344,7 @@ class Overlay(QWidget):
             if not self.crop_active:
                 self.ctrl.refresh_cursor(self)
         if self._sel_mode is not None:  # selección a medio mover: vuelve a su sitio
-            self._sel_mode = None
-            self._lasso = []
-            if self._sel_img is not None:
-                self._sel_img = None
-                self.rebuild()
-            self.update()
+            self._cancel_sel_drag()
 
     # ------------------------------------------------------------------ modo de entrada
 
@@ -406,10 +429,6 @@ class Overlay(QWidget):
     @property
     def crop_active(self) -> bool:
         return self._crop_img is not None
-
-    @property
-    def crop_rect(self) -> QRectF:
-        return QRectF(self._crop_rect)
 
     def start_crop(self, screenshot: QImage) -> None:
         """Muestra ``screenshot`` (la pantalla congelada) para elegir la zona que se recorta."""
@@ -514,7 +533,10 @@ class Overlay(QWidget):
         return r.toAlignedRect().adjusted(-2, -2, 2, 2)
 
     def render_view(self, with_drawing: bool = True) -> QImage:
-        """Imagen (píxeles físicos, dpr 1) de lo que se ve en modo zoom; se usa para las capturas."""
+        """Imagen (píxeles físicos, dpr 1) de lo que se ve en modo zoom; se usa para las capturas.
+        Sin zoom no hay nada que componer aquí (la pantalla se captura aparte): imagen nula."""
+        if not self.zoom_active:
+            return QImage()
         img = _new_image(self.canvas.size(), self._dpr or 1.0)
         p = QPainter(img)
         self._paint_zoomed(p, QRectF(0, 0, self.width(), self.height()), with_drawing, hint=False)
@@ -537,7 +559,7 @@ class Overlay(QWidget):
         # los mismos (deshacer, rehacer, editar algo reciente) solo se redibuja lo posterior.
         start = 0
         cp = self._checkpoint
-        if cp is not None and len(cp[0]) <= len(items) and all(a is b for a, b in zip(cp[0], items)):
+        if cp is not None and len(cp[0]) <= len(items) and all(_same_item(a, b) for a, b in zip(cp[0], items)):
             p = QPainter(self.canvas)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
             p.drawImage(QPointF(0, 0), cp[1])
@@ -1414,14 +1436,16 @@ class Overlay(QWidget):
         items = self.ctrl.items_for(self.key)
         out = []
         later: list = []  # gomas posteriores, recorriendo desde el final (una sola pasada)
+        snap: list = []   # copia de ``later``: solo se rehace cuando aparece otra goma
         for idx in range(len(items) - 1, -1, -1):
             item = items[idx]
             if isinstance(item, ClearItem):
                 break  # lo anterior a un «Borrar todo» no se ve
             if render.is_eraser(item):
                 later.append(item)
+                snap = list(later)
             elif getattr(item, "uid", None):
-                out.append((idx, item, list(later)))
+                out.append((idx, item, snap))
         out.reverse()
         return out
 
@@ -1438,6 +1462,17 @@ class Overlay(QWidget):
         self.selection = list(uids)
         self.update()
         self.ctrl.selection_changed()
+
+    def _cancel_sel_drag(self, rebuild: bool = True) -> None:
+        """Deja de mover la selección (o de trazar el lazo): lo seleccionado vuelve a su sitio."""
+        self._sel_mode = None
+        self._lasso = []
+        self._sel_items = []
+        if self._sel_img is not None:
+            self._sel_img = None
+            if rebuild:
+                self.rebuild()
+        self.update()
 
     def clear_selection(self) -> None:
         if self.selection or self._lasso or self._sel_img is not None:
@@ -1475,6 +1510,7 @@ class Overlay(QWidget):
         self._sel_start = QPointF(pos)
         self._sel_box = QRectF(box)
         self._sel_t = (0.0, 0.0, 1.0)
+        self._sel_items = self.selected_items()  # (no cambian mientras se arrastran)
         # Lo seleccionado se oculta del lienzo y se dibuja aparte mientras se arrastra
         self._sel_img = QImage(self.canvas.size(), QImage.Format.Format_ARGB32_Premultiplied)
         self._sel_img.setDevicePixelRatio(self.canvas.devicePixelRatio())
@@ -1491,7 +1527,7 @@ class Overlay(QWidget):
             return
         self._sel_img.fill(_TRANSPARENT)
         dx, dy, s, ox, oy = self._sel_transform()
-        for item in self.selected_items():
+        for item in self._sel_items:
             render.apply_item_to_canvas(self._sel_img, self.layer, transformed(item, dx, dy, s, ox, oy))
         self.update()
 
@@ -1532,6 +1568,7 @@ class Overlay(QWidget):
         self._sel_drag(pos, modifiers)
         dx, dy, s, ox, oy = self._sel_transform()
         self._sel_img = None
+        self._sel_items = []
         if math.hypot(dx, dy) >= 1.0 or abs(s - 1.0) > 1e-3:
             self.ctrl.push(self.key, TransformItem(list(self.selection), dx, dy, s, ox, oy))
         self.rebuild()
@@ -1546,11 +1583,12 @@ class Overlay(QWidget):
         if self._lasso:
             p.drawPolyline(QPolygonF(self._lasso))
         if self.selection:
-            box = self.items_rect(self.selected_items())
             if self._sel_mode in ("move", "scale"):
                 dx, dy, s, ox, oy = self._sel_transform()
                 b = self._sel_box
                 box = QRectF(ox + (b.left() - ox) * s + dx, oy + (b.top() - oy) * s + dy, b.width() * s, b.height() * s)
+            else:
+                box = self.items_rect(self.selected_items())
             if not box.isEmpty():
                 p.drawRect(box)
                 p.setPen(QPen(QColor(255, 255, 255), 1.5))
@@ -1575,7 +1613,7 @@ class Overlay(QWidget):
             if not isinstance(item, TextItem) or not render.text_hit_rect(item).contains(pos):
                 continue
             radius = max(6.0, item.size * 0.35)
-            if render.text_ink_near(item, render.erasers_after(items, idx), pos, radius):
+            if render.ink_near(item, render.erasers_after(items, idx), pos, radius):
                 return item
         return None
 
@@ -1639,8 +1677,13 @@ class Overlay(QWidget):
             return
         key, mods = ev.key(), ev.modifiers()
         # AltGr (@, #, €, [, \ … en teclados españoles) llega en Windows como Ctrl+Alt: no es un atajo
-        alt_gr = bool(mods & Qt.KeyboardModifier.AltModifier) and bool(ev.text()) and ev.text().isprintable()
-        ctrl_down = bool(mods & Qt.KeyboardModifier.ControlModifier) and not alt_gr
+        typed = ev.text()
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        # (una letra igual a la de la tecla con Ctrl+Alt no es AltGr: es un atajo, p. ej. Ctrl+Alt+V)
+        plain_letter = Qt.Key.Key_A <= key <= Qt.Key.Key_Z and typed.upper() == chr(key)
+        alt_gr = alt and ctrl and bool(typed) and typed.isprintable() and not plain_letter
+        ctrl_down = ctrl and not alt_gr
         text, caret = item.text, max(0, min(len(item.text), self._caret))
         if key == Qt.Key.Key_Escape or (ctrl_down and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
             self.finish_current()
@@ -1648,6 +1691,7 @@ class Overlay(QWidget):
 
         def insert(s: str) -> None:
             nonlocal text, caret
+            s = s[:max(0, render.MAX_TEXT_CHARS - len(text))]
             text = text[:caret] + s + text[caret:]
             caret += len(s)
 
@@ -1678,12 +1722,11 @@ class Overlay(QWidget):
         elif key == Qt.Key.Key_Tab:
             insert("    ")
         elif ctrl_down and key == Qt.Key.Key_V:
-            pasted = QGuiApplication.clipboard().text().replace("\r\n", "\n").replace("\r", "\n")
-            insert("".join(ch for ch in pasted if ch == "\n" or ch.isprintable()))
+            insert(render.pasteable_text(QGuiApplication.clipboard().text(), len(text)))
         else:
             txt = ev.text()
-            if not txt or ctrl_down or not txt.isprintable():
-                return
+            if not txt or ctrl_down or not txt.isprintable() or (alt and not alt_gr):
+                return  # (Alt+letra es un atajo de menú, no se escribe)
             insert(txt)
         item.text, self._caret = text, caret
         self._caret_on = True
@@ -1704,7 +1747,7 @@ class Overlay(QWidget):
         last = trail.points[-1]
         if math.hypot(view_pos.x() - last.x(), view_pos.y() - last.y()) >= 1.0:
             old = trail.rect()
-            trail.points.append(QPointF(view_pos))
+            trail.add(view_pos)
             self.update(old.united(trail.rect()).toAlignedRect())
 
     def _laser_release(self) -> None:
@@ -1775,6 +1818,8 @@ class Overlay(QWidget):
                 self.ctrl.crop_finished(self, None)
         elif btn == Qt.MouseButton.RightButton and self.drawing_busy:
             self.cancel_current()
+        elif btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self._sel_mode is not None:
+            self._cancel_sel_drag()  # moviendo la selección: vuelve a su sitio (no mueve la vista)
         elif btn == Qt.MouseButton.RightButton and self._text is not None and not self.zoom_active:
             # Clic derecho con un texto abierto: un texto ya escrito vuelve a como estaba (descarta
             # los cambios); uno nuevo se termina, no se pierde. (Con zoom, mueve la vista.)
@@ -1805,10 +1850,14 @@ class Overlay(QWidget):
         if self._pan_from is not None and not e.buttons() & (Qt.MouseButton.RightButton
                                                              | Qt.MouseButton.MiddleButton):
             self._end_pan()  # se soltó el botón sin que llegara el aviso (p. ej. con la pluma)
+        held = self._curtain_drag is not None or self._laser is not None or self._inst is not None
         if self._pan_from is not None:
             self._pan_to(view)
-        elif (self.crop_active or self._curtain_drag is not None or self._laser is not None
-              or self._inst is not None or e.buttons() & Qt.MouseButton.LeftButton):
+        elif held and not e.buttons() & Qt.MouseButton.LeftButton:
+            # Se soltó el botón sin que llegara el aviso (foco, un diálogo del sistema...): la
+            # cortina, el instrumento o el láser no siguen pegados al cursor
+            self._pointer_release(view, e.timestamp(), e.modifiers())
+        elif self.crop_active or held or e.buttons() & Qt.MouseButton.LeftButton:
             self._pointer_move(view, e.timestamp(), e.modifiers())
 
     def mouseReleaseEvent(self, e):  # noqa: N802
@@ -1827,6 +1876,11 @@ class Overlay(QWidget):
         dev = e.device()
         has_pressure = bool(dev is not None and dev.capabilities() & QInputDevice.Capability.Pressure)
         pressure = e.pressure() if has_pressure else None
+        if pressure is not None:
+            if e.type() == QEvent.Type.TabletRelease and pressure <= 0.0:
+                pressure = self._tablet_pressure  # al levantarla llega con 0: no adelgaza el final
+            else:
+                self._tablet_pressure = pressure
         view = e.position()
         pos = self.to_canvas(view)
         t = e.type()
@@ -1839,6 +1893,8 @@ class Overlay(QWidget):
                 self.ctrl.crop_finished(self, None)
             elif self.drawing_busy:
                 self.cancel_current()
+            elif self._sel_mode is not None:
+                self._cancel_sel_drag()
             elif self._text is not None and not self.zoom_active:
                 # Igual que el clic derecho: un texto ya escrito vuelve a como estaba; uno nuevo
                 # se termina (no se pierde lo escrito).
@@ -2018,8 +2074,11 @@ class Overlay(QWidget):
             self._touch_pinch(g, down)
 
         if t == QEvent.Type.TouchEnd:
+            # (mientras se escribe, durante un recorte o si los dedos cambiaron el zoom, un toque
+            # con dos o tres dedos no deshace ni rehace)
             if g["mode"] == "multi" and g["moved"] < TOUCH_SLOP and now - g["t0"] <= TOUCH_TAP_MS \
-                    and not g["typing"]:  # (mientras se escribe, un toque con dos dedos no deshace)
+                    and not g["typing"] and self._text is None and not self.crop_active \
+                    and not g.get("pinched"):
                 if g["fingers"] == 2:
                     self.ctrl.undo()  # toque con dos dedos: deshacer
                 elif g["fingers"] >= 3:
@@ -2049,18 +2108,32 @@ class Overlay(QWidget):
             return
         z0, d0, anchor = g["zoom0"]
         self._zoom = max(ZOOM_MIN, min(ZOOM_MAX, z0 * dist / d0))
+        if abs(self._zoom / z0 - 1.0) > 0.02:
+            g["pinched"] = True  # (ya no cuenta como un toque con dos dedos)
         self._zoom_tl = QPointF(anchor.x() - center.x() / self._zoom, anchor.y() - center.y() / self._zoom)
         self._clamp_zoom()
+        self._show_zoom_hint()
+        self.ctrl.refresh_cursor(self)  # (el cursor tiene el tamaño del trazo con este aumento)
         self.ctrl.zoom_changed(self)
         self.update()
 
     def wheelEvent(self, e):  # noqa: N802
+        # (horizontal también: con Alt, Qt entrega la rueda como horizontal)
         d = e.angleDelta().y() or e.angleDelta().x()
         if not d:
             return
         if self.crop_active:  # pantalla congelada: la rueda no cambia nada que no se ve
             e.accept()
             return
+        # Ruedas de alta resolución y touchpads mandan muchos pasos pequeños: un paso cada 120
+        # (una muesca de una rueda normal)
+        if (d > 0) != (self._wheel_acc > 0):
+            self._wheel_acc = 0
+        self._wheel_acc += d
+        if abs(self._wheel_acc) < WHEEL_NOTCH:
+            e.accept()
+            return
+        self._wheel_acc -= WHEEL_NOTCH if d > 0 else -WHEEL_NOTCH
         step = 1 if d > 0 else -1
         mods = e.modifiers()
         inst = self.instrument_at(e.position())
@@ -2109,7 +2182,11 @@ def make_stamp_cursor(stamp, view_size: float, dpr: float) -> QCursor:
 
 
 def make_tool_cursor(tool: Tool, size: float, dpr: float) -> QCursor:
-    """Cursor que muestra el tamaño real del pincel / goma (``size`` ya en píxeles de la vista)."""
+    """Cursor que muestra el tamaño real del pincel / goma (``size`` ya en píxeles de la vista).
+
+    Hasta 180 px: un trazo o una goma más grandes se muestran con un círculo de 180 px (los
+    cursores muy grandes no se dibujan bien en todos los sistemas).
+    """
     if tool in SHAPE_TOOLS or tool in (Tool.STAMP, Tool.COVER):
         return QCursor(Qt.CursorShape.CrossCursor)
     if tool == Tool.SELECT:

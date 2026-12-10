@@ -90,8 +90,8 @@ def concept_map(b: _Builder) -> None:
     center = b.box(_rect(a.center().x(), a.center().y(), cw, ch), "Tema central", bold=True,
                    size=b.text_size * 1.15)
     w, h = a.width() * 0.2, a.height() * 0.14
-    spots = [(0.16, 0.14), (0.84, 0.14), (0.16, 0.86), (0.84, 0.86), (0.5, 0.1), (0.5, 0.9)]
-    for i, (fx, fy) in enumerate(spots[:4]):
+    spots = [(0.16, 0.14), (0.84, 0.14), (0.16, 0.86), (0.84, 0.86)]  # una idea en cada esquina
+    for i, (fx, fy) in enumerate(spots):
         idea = b.box(_rect(a.left() + a.width() * fx, a.top() + a.height() * fy, w, h), f"Idea {i + 1}")
         b.connect(center, idea)
 
@@ -109,8 +109,9 @@ def timeline(b: _Builder) -> None:
         b.shape(Tool.LINE, x, y - tick, x, y + tick)
         room = span / n * 0.92
         b.text(x, y - tick - b.text_size * 0.9, f"Fecha {i + 1}", bold=True, max_width=room)
-        up = i % 2 == 0
-        b.text(x, y + tick + b.text_size * (1.0 if up else 2.4), "Evento", max_width=room * 1.8)
+        # Los eventos, bajo la línea, alternan dos alturas para que los textos anchos no se pisen
+        near = i % 2 == 0
+        b.text(x, y + tick + b.text_size * (1.0 if near else 2.4), "Evento", max_width=room * 1.8)
 
 
 def venn(b: _Builder, sets: int) -> None:

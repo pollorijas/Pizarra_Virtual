@@ -6,6 +6,7 @@ import gzip
 import json
 import math
 import os
+import zlib
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QMarginsF, QPointF, QRectF, Qt
@@ -16,10 +17,12 @@ from .items import (
     ClearItem, CoverItem, DeleteItem, DuplicateItem, GroupItem, ImageItem, NoteItem, ShapeItem, StampItem,
     StrokeItem, TextEditItem, TextItem, TransformItem, resolve_items,
 )
-from .tools import BACKGROUNDS, PATTERNS, BrushType, Tool
+from .tools import BACKGROUNDS, FREEHAND_TOOLS, PATTERNS, SHAPE_TOOLS, STAMPS, BrushType, Tool
 
 FILE_EXTENSION = ".pizarra"
 FORMAT_VERSION = 1
+MAX_SESSION_BYTES = 512 * 1024 * 1024  # una sesión descomprimida más grande es un archivo dañado
+MAX_ITEM_SIZE = 5000.0                 # grosor, letra o diámetro máximo (px) al abrir una sesión
 
 
 @dataclass
@@ -109,31 +112,56 @@ def _rgba(value) -> tuple[int, int, int, int]:
     return r, g, b, a
 
 
+def _unit(value) -> float:
+    """Opacidad entre 0 y 1."""
+    return max(0.0, min(1.0, float(value)))
+
+
+def _size(value) -> float:
+    """Grosor, tamaño de letra o diámetro dentro de un rango que se puede dibujar."""
+    return max(0.0, min(MAX_ITEM_SIZE, float(value)))
+
+
+def _text(value) -> str:
+    return str(value)[:render.MAX_TEXT_CHARS]
+
+
+def _tool(value, allowed) -> Tool:
+    tool = Tool(value)
+    if tool not in allowed:  # p. ej. un «trazo» con la herramienta Texto: archivo dañado
+        raise ValueError(f"Herramienta no válida para este elemento: {value!r}")
+    return tool
+
+
 def _item_from_dict(d: dict):
     if not isinstance(d, dict):
         raise ValueError("Elemento no válido")
     t = d.get("type")
     if t == "stroke":
-        return StrokeItem(Tool(d["tool"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
+        return StrokeItem(_tool(d["tool"], FREEHAND_TOOLS), _rgba(d["rgba"]), _size(d["size"]), _unit(d["opacity"]),
                           BrushType(d.get("brush", "hard")), int(d.get("seed", 0)),
                           [_point(pt) for pt in d["points"]])
     if t == "shape":
-        return ShapeItem(Tool(d["tool"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
+        return ShapeItem(_tool(d["tool"], SHAPE_TOOLS), _rgba(d["rgba"]), _size(d["size"]), _unit(d["opacity"]),
                          float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"]), bool(d.get("filled")))
     if t == "text":
-        return TextItem(_rgba(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
-                        str(d.get("text", "")), bool(d.get("bold")))
+        return TextItem(_rgba(d["rgba"]), _size(d["size"]), _unit(d["opacity"]), float(d["x"]), float(d["y"]),
+                        _text(d.get("text", "")), bool(d.get("bold")))
     if t == "note":
-        return NoteItem(_rgba(d["rgba"]), float(d["size"]), float(d["opacity"]), float(d["x"]), float(d["y"]),
-                        str(d.get("text", "")), bool(d.get("bold")), color=_rgba(d.get("color", (255, 238, 128, 255))))
+        return NoteItem(_rgba(d["rgba"]), _size(d["size"]), _unit(d["opacity"]), float(d["x"]), float(d["y"]),
+                        _text(d.get("text", "")), bool(d.get("bold")),
+                        color=_rgba(d.get("color", (255, 238, 128, 255))))
     if t == "cover":
-        return CoverItem(float(d["x"]), float(d["y"]), float(d["w"]), float(d["h"]), float(d.get("opacity", 1.0)))
+        return CoverItem(float(d["x"]), float(d["y"]), float(d["w"]), float(d["h"]), _unit(d.get("opacity", 1.0)))
     if t == "stamp":
-        return StampItem(str(d["kind"]), _rgba(d["rgba"]), float(d["size"]), float(d["opacity"]),
-                         float(d["x"]), float(d["y"]), str(d.get("label", "")))
+        kind = str(d["kind"])
+        if kind not in STAMPS:
+            raise ValueError(f"Sello desconocido: {kind!r}")
+        return StampItem(kind, _rgba(d["rgba"]), _size(d["size"]), _unit(d["opacity"]),
+                         float(d["x"]), float(d["y"]), str(d.get("label", ""))[:12])
     if t == "image":
         return ImageItem(base64.b64decode(d["png"]), float(d["x"]), float(d["y"]), float(d["w"]), float(d["h"]),
-                         float(d.get("opacity", 1.0)))
+                         _unit(d.get("opacity", 1.0)))
     if t == "group":
         return GroupItem([item_from_dict(i) for i in d.get("items", [])])
     if t == "text_edit":
@@ -195,7 +223,9 @@ def session_from_dict(data: dict, current_screens: list[str]) -> list[Page]:
         for entry in pd.get("items", []):
             key = entry.get("screen")
             if key is not None:
-                key = mapping.get(key, current_screens[0] if current_screens else key)
+                # (una pantalla que falta en la lista guardada: la actual con ese nombre, si existe)
+                key = mapping.get(key) or (key if key in current_screens or not current_screens
+                                           else current_screens[0])
             page.history.append((key, item_from_dict(entry["item"])))
         pages.append(page)
     return pages or [Page()]
@@ -212,9 +242,19 @@ def save_session(path: str, pages: list[Page], screens: list[str]) -> str:
         # se quitan esos puntos (o se usa un valor neutro) para que el archivo siempre se pueda abrir.
         text = json.dumps(_only_finite(data), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     tmp = path + ".tmp"
-    with gzip.open(tmp, "wt", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)  # escritura atómica: nunca deja un archivo a medias
+    try:
+        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as f:
+            f.write(text.encode("utf-8"))
+            f.close()
+            raw.flush()
+            os.fsync(raw.fileno())  # en disco antes de reemplazar (también si se corta la luz)
+        os.replace(tmp, path)  # escritura atómica: nunca deja un archivo a medias
+    except BaseException:
+        try:
+            os.remove(tmp)  # (sin restos .tmp si no se pudo escribir)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -249,7 +289,14 @@ def load_session(path: str, current_screens: list[str]) -> list[Page]:
 
 def _load(raw: bytes, current_screens: list[str]) -> list[Page]:
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        # Con límite: un archivo dañado o malicioso no puede agotar la memoria al descomprimirse
+        z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = z.decompress(raw, MAX_SESSION_BYTES)
+        if z.unconsumed_tail:
+            raise ValueError("La sesión es demasiado grande o está dañada.")
+        raw = out
+    elif len(raw) > MAX_SESSION_BYTES:
+        raise ValueError("La sesión es demasiado grande o está dañada.")
     return session_from_dict(json.loads(raw.decode("utf-8"), parse_constant=_reject_constant,
                                         parse_float=_finite_float, parse_int=_sane_int), current_screens)
 

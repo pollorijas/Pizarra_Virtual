@@ -45,7 +45,9 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
             et = bytes(event_type.data()) if hasattr(event_type, "data") else bytes(event_type)
             if et == b"windows_generic_MSG":
                 msg = wintypes.MSG.from_address(int(message))
-                if msg.message == WM_HOTKEY:
+                # (solo los atajos propios: los de otra ventana del proceso no se consumen)
+                if msg.message == WM_HOTKEY and int(msg.hwnd or 0) == self._owner._hwnd \
+                        and int(msg.wParam) in self._owner._callbacks:
                     key = (int(msg.wParam), int(msg.time))
                     if key != self._last:  # evita doble entrega del mismo mensaje
                         self._last = key
@@ -93,6 +95,17 @@ class GlobalHotkeys(QObject):
             for hid in list(self._callbacks):
                 _user32.UnregisterHotKey(self._hwnd, hid)
         self._callbacks.clear()
+
+    def close(self) -> None:
+        """Quita los atajos, el filtro de mensajes y la ventana oculta (al salir)."""
+        self.unregister_all()
+        if self._filter is not None and QCoreApplication.instance() is not None:
+            QCoreApplication.instance().removeNativeEventFilter(self._filter)
+        self._filter = None
+        if self._window is not None:
+            self._window.deleteLater()
+        self._window = None
+        self._hwnd = 0
 
     def _dispatch(self, hid: int) -> None:
         cb = self._callbacks.get(hid)

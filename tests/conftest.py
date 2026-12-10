@@ -20,8 +20,14 @@ def qapp():
         # antes de crear la aplicación para que Qt la detecte y entregue eventos táctiles. Se usa
         # solo en su propio paso de pruebas: con ella, el ratón simulado de las demás no llega igual.
         import ctypes
+        import warnings
+        from ctypes import wintypes
 
-        ctypes.windll.user32.InitializeTouchInjection(10, 0x3)
+        user32 = ctypes.windll.user32
+        user32.InitializeTouchInjection.argtypes = [ctypes.c_uint32, wintypes.DWORD]
+        user32.InitializeTouchInjection.restype = wintypes.BOOL
+        if not user32.InitializeTouchInjection(10, 0x3):  # TOUCH_FEEDBACK_NONE
+            warnings.warn(f"No se pudo crear la pantalla táctil virtual (error {ctypes.GetLastError()})")
 
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
@@ -35,21 +41,24 @@ def ctrl(qapp, tmp_path, monkeypatch):
     from pizarra_virtual.app import Controller
 
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     # Las pruebas usan la barra avanzada (la básica se elige sola en pantallas bajas como la de
     # pruebas; tiene sus propias pruebas)
     settings.setValue("basic_toolbar", "false")
     c = Controller(qapp, settings=settings, enable_hotkeys=False, enable_tray=False)
-    c.start()
-    qapp.processEvents()
-    yield c
-    c.shutdown()
-    qapp.processEvents()
+    try:
+        c.start()
+        qapp.processEvents()
+        yield c
+    finally:  # aunque falle el arranque, no quedan ventanas abiertas para las pruebas siguientes
+        c.shutdown()
+        qapp.processEvents()
 
 
 @pytest.fixture(autouse=True)
-def _clean_clipboard(qapp):
-    """Vacía el portapapeles al terminar cada prueba.
+def _clean_clipboard():
+    """Vacía el portapapeles al terminar cada prueba (si la prueba creó la aplicación Qt).
 
     Si al salir de Python queda en el portapapeles un QMimeData puesto con setMimeData, PySide
     se cierra con una violación de segmento (la aplicación nunca lo hace: solo lee el portapapeles).
@@ -57,7 +66,8 @@ def _clean_clipboard(qapp):
     yield
     from PySide6.QtGui import QGuiApplication
 
-    QGuiApplication.clipboard().clear()
+    if QGuiApplication.instance() is not None:
+        QGuiApplication.clipboard().clear()
 
 
 @pytest.fixture

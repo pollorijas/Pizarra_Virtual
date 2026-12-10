@@ -295,7 +295,11 @@ def test_unsaved_changes_are_saved_when_windows_logs_off(ctrl, tmp_path, monkeyp
     _drag(ov, [(100, 100), (200, 120), (300, 140)])
     ctrl._on_commit_data()
     files = list(tmp_path.glob("Recuperada *.pizarra"))
-    assert len(files) == 1 and not ctrl.dirty
+    # Sigue «sin guardar» (si Windows no llega a cerrarse, al salir se pregunta), pero una segunda
+    # petición sin cambios nuevos no hace otra copia
+    assert len(files) == 1 and ctrl.dirty
+    ctrl._on_about_to_quit()
+    assert len(list(tmp_path.glob("Recuperada *.pizarra"))) == 1
     pages = session.load_session(str(files[0]), ctrl.screen_keys())
     assert len(pages[0].history) == 1
     assert ctrl.settings.value("recovered_session") == str(files[0])

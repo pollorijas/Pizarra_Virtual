@@ -48,7 +48,6 @@ QMenu::item:selected { background: #2f6fd1; }
 
 BTN = 32
 INSTRUMENT_KEYS = {"ruler": "I", "protractor": "Y", "compass": "Mayús+C"}  # (texto de los menús)
-COL_WIDTH = 3 * BTN + 2 * 4
 # Modo táctil: además de los botones más grandes, letras, menús y deslizadores más cómodos para el dedo
 TOUCH_STYLE = """
 QLabel { font-size: 14px; }
@@ -98,7 +97,8 @@ class _Header(QWidget):
 
     def mouseReleaseEvent(self, e):  # noqa: N802
         self._offset = None
-        self._tb.save_position()
+        if e.button() == Qt.MouseButton.LeftButton:  # (terminó de arrastrarla)
+            self._tb.save_position()
 
 
 class Toolbar(QWidget):
@@ -128,13 +128,37 @@ class Toolbar(QWidget):
         self.col_width = 3 * self.btn + 2 * 4
         self.setStyleSheet(_scoped(STYLE + (TOUCH_STYLE if ctrl.touch_mode else "")))
         self._shortcuts: list[QShortcut] = []
+        self._color_css = ""
+        self._sync_shape = None
         self._build()
         self._build_shortcuts()
         self.sync()
         self.winId()  # ventana nativa: permite saber cuándo pasa a otro monitor
+        self._watched_screen = None
         if self.windowHandle() is not None:
-            # Al llevar la barra a otra pantalla se recalcula si cabe en una columna.
-            self.windowHandle().screenChanged.connect(lambda *_: QTimer.singleShot(0, self.update_orientation))
+            # Al llevar la barra a otra pantalla, o si cambia el área libre de la suya (resolución,
+            # escala, barra de tareas), se recalcula si cabe en una columna.
+            self.windowHandle().screenChanged.connect(self._on_screen_changed)
+            self._watch_screen(self.windowHandle().screen())
+
+    def _on_screen_changed(self, screen) -> None:
+        self._watch_screen(screen)
+        QTimer.singleShot(0, self.update_orientation)  # (se cancela solo si la barra se destruye)
+
+    def _watch_screen(self, screen) -> None:
+        if screen is self._watched_screen:
+            return
+        if self._watched_screen is not None:
+            try:
+                self._watched_screen.availableGeometryChanged.disconnect(self._on_screen_area_changed)
+            except (RuntimeError, TypeError):  # (la pantalla ya no existe)
+                pass
+        self._watched_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._on_screen_area_changed)
+
+    def _on_screen_area_changed(self, *_args) -> None:
+        QTimer.singleShot(0, self.update_orientation)
 
     # ------------------------------------------------------------------ construcción
 
@@ -567,7 +591,7 @@ class Toolbar(QWidget):
         # Presentación
         self.spot_btn = self._tool_button("spotlight", "Foco: oscurece todo menos alrededor del cursor\n"
                                                        "[F / Ctrl+Alt+F] · Alt + rueda: tamaño\n"
-                                                       "Clic derecho o Shift+F: círculo o rectángulo", checkable=True)
+                                                       "Clic derecho o Mayús+F: círculo o rectángulo", checkable=True)
         self.spot_btn.clicked.connect(lambda: c.toggle_spotlight())
         self.spot_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.spot_btn.customContextMenuRequested.connect(self._spotlight_menu)
@@ -679,11 +703,6 @@ class Toolbar(QWidget):
         self._add_grid(c1, (self.undo_btn, self.redo_btn, self.clear_btn))
         c1.addWidget(self.layout_btn)
 
-    def _section(self, text: str) -> QLabel:
-        label = QLabel(text.upper())
-        label.setObjectName("section")
-        return label
-
     def _build_shortcuts(self) -> None:
         c = self.ctrl
 
@@ -767,7 +786,9 @@ class Toolbar(QWidget):
             self.ctrl.toggle_spotlight()
 
     def _spotlight_menu(self, pos) -> None:
-        self.build_spotlight_menu().exec(self.spot_btn.mapToGlobal(pos))
+        menu = self.build_spotlight_menu()
+        menu.exec(self.spot_btn.mapToGlobal(pos))
+        menu.deleteLater()  # (se crea uno en cada clic derecho: no se acumulan)
 
     def pick_color(self) -> None:
         dlg_color = QColorDialog.getColor(self.ctrl.color, self, "Elegir color")
@@ -911,8 +932,11 @@ class Toolbar(QWidget):
 
             col = c.color
             text_color = "#000000" if col.lightness() > 140 else "#ffffff"
-            self.color_btn.setText(col.name().upper())
-            self.color_btn.setStyleSheet(f"background: {col.name()}; color: {text_color};")
+            css = f"background: {col.name()}; color: {text_color};"
+            if css != self._color_css:  # (cambiar la hoja de estilo re-estiliza y repinta el botón)
+                self._color_css = css
+                self.color_btn.setText(col.name().upper())
+                self.color_btn.setStyleSheet(css)
 
             self.size_slider.setRange(spec.min_size, spec.max_size)
             self.size_slider.setValue(int(c.size_for(c.tool)))
@@ -946,9 +970,20 @@ class Toolbar(QWidget):
         finally:
             for w in widgets:
                 w.blockSignals(False)
-        self.refit()
+        # Solo si cambió algo que ocupa lugar (lo que se ve o un texto): la rueda del grosor, los
+        # arrastres y demás cambios frecuentes no rehacen la disposición de toda la barra
+        shape = (tuple(w.isHidden() for w in self._sync_shaped()), self.mode_btn.text(), self.hide_btn.text(),
+                 self.page_label.text(), self.size_label.text(), self.opacity_label.text())
+        if shape != self._sync_shape:
+            self._sync_shape = shape
+            self.refit()
         if self.isVisible():
             self.keep_on_screen()
+
+    def _sync_shaped(self) -> tuple:
+        """Controles que sync() muestra u oculta según la herramienta."""
+        return (self.brush_combo, self.fill_btn, self.recognize_btn, self.bold_btn, self.size_label,
+                self.size_slider, self.opacity_label, self.opacity_slider)
 
     # ------------------------------------------------------------------ posición
 

@@ -29,6 +29,47 @@ detiene si falta.
 - Un error inesperado que se repite (p. ej. al pintar) muestra un solo aviso, siempre encima de
   la pizarra, en lugar de abrir un cuadro tras otro.
 
+### Corregido (menores)
+- **Dibujo**: una flecha sin longitud se ve como un punto; el aerógrafo ya no deja restos al
+  borrarse o moverse; los trazos y textos con poca opacidad se pueden borrar y seleccionar; los sellos numerados
+  ajustan el número al círculo y usan letra oscura sobre colores claros; una escala absurda en
+  un archivo ya no hace desaparecer el dibujo.
+- **Texto y notas**: Alt+letra ya no escribe la letra; pegar texto quita caracteres de control y
+  cambia el tabulador por espacios; un texto no puede superar los 20 000 caracteres.
+- **Ratón, pluma y táctil**: el láser, la cortina o un instrumento ya no quedan pegados al cursor
+  si se pierde el soltar del botón; el clic derecho o el botón de la pluma cancelan un arrastre de
+  selección; al soltar la pluma con presión cero no se pierde el último punto; un toque con dos
+  dedos que hizo zoom ya no deshace; la rueda de los ratones de precisión avanza a pasos normales.
+- **Rendimiento**: la estela del láser y el recuadro de selección ya no se recalculan enteros en
+  cada movimiento; la barra solo se reajusta cuando cambian sus controles; las imágenes muy
+  grandes no llenan la memoria caché.
+- **Recuperación y sesiones**: la copia de recuperación no se repite si no hubo cambios y ya no
+  borra el aviso de «cambios sin guardar»; se avisa de todos los archivos recuperados en un solo
+  mensaje; las sesiones se guardan con escritura segura (sin archivos temporales sueltos) y se
+  validan herramientas, sellos, tamaños y opacidades al abrirlas; un archivo que descomprimido
+  sería enorme se rechaza.
+- **Pantallas**: los monitores sin nombre se reconocen por fabricante, modelo y número de serie;
+  la barra se recoloca cuando cambia la barra de tareas de Windows.
+- **Modos y ajustes**: el modo táctil y la barra básica solo se guardan si el usuario los eligió;
+  los atajos de teclado globales y su ventana oculta se quitan bien al salir; el atajo de otra
+  ventana del programa ya no se consume.
+- **Temporizador**: la cuenta regresiva marca 00:00 solo al terminar (redondea hacia arriba);
+  «−1 minuto» con menos de 10 segundos ya no suma tiempo ni reanuda uno terminado.
+- **Mostrar teclas**: Win + Mayús ya no muestra «Win»; los atajos con teclas de signos
+  (p. ej. Ctrl + ´) se muestran con el carácter del teclado instalado.
+- **Instrumentos**: con el compás muy cerrado se puede mover y dibujar; la etiqueta del radio ya
+  no deja restos; los botones del transportador no se pisan en tamaños pequeños.
+- **Avisos y ayuda**: sin bandeja del sistema, los errores se muestran en un aviso que se cierra
+  solo; hacer clic en un aviso solo abre la carpeta de capturas si era de una captura; la ayuda
+  ya no crea la carpeta de capturas.
+- **Registro**: abrir una segunda Pizarra o el autodiagnóstico ya no borra el registro de la que
+  está abierta; un archivo de bloqueo que no se puede crear ya no impide arrancar.
+- **Compilación**: la versión se comprueba en todos los campos del .exe y la etiqueta debe apuntar
+  al commit compilado; el autodiagnóstico tiene límite de tiempo y ahora comprueba las
+  traducciones de Qt; `build.bat` elige un Python compatible (3.10–3.13 de 64 bits), ejecuta el
+  autodiagnóstico y pone la versión en el nombre del .zip; el manual falla si no puede comprobar
+  el PDF o si le falta una imagen, y ya no mueve el ratón real ni deja carpetas temporales.
+
 ## [1.5.4] - 2026-11-29
 
 ### Corregido (errores graves de la auditoría)

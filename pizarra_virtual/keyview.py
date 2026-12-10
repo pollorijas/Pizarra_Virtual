@@ -27,6 +27,26 @@ TYPING = {
     0x6A: "Num *", 0x6B: "Num +", 0x6D: "Num -", 0x6E: "Num .", 0x6F: "Num /",
     0xBB: "+", 0xBC: ",", 0xBD: "-", 0xBE: ".",
 }
+# Teclas de signos que cambian según el idioma del teclado (nombre de reserva: teclado de EE. UU.;
+# en Windows se pregunta el carácter real a la distribución activa)
+OEM_KEYS = {0xBA: ";", 0xBF: "/", 0xC0: "`", 0xDB: "[", 0xDC: "\\", 0xDD: "]", 0xDE: "'", 0xE2: "<"}
+TYPING.update(OEM_KEYS)
+
+
+def _layout_char(vk: int) -> str | None:
+    """Carácter que escribe la tecla en la distribución de teclado activa (solo Windows)."""
+    try:
+        import ctypes
+        ch = ctypes.windll.user32.MapVirtualKeyW(vk, 2) & 0x7FFFFFFF  # MAPVK_VK_TO_CHAR
+    except Exception:
+        return None
+    return chr(ch).upper() if 32 < ch < 0x110000 else None
+
+
+def key_name(vk: int) -> str | None:
+    if vk in OEM_KEYS:
+        return _layout_char(vk) or OEM_KEYS[vk]
+    return SPECIAL.get(vk) or TYPING.get(vk)
 NUMPAD_DIGITS = frozenset(range(0x60, 0x6A))
 KEYS = tuple(MODIFIERS) + tuple(SPECIAL) + tuple(TYPING)
 
@@ -52,6 +72,8 @@ class KeyWatcher:
             self._win_alone = True
         for vk in sorted(new):
             if vk in MODIFIERS:
+                if vk not in (VK_LWIN, VK_RWIN):
+                    self._win_alone = False  # Win + Mayús (etc.) sin otra tecla no es «Win» sola
                 continue
             self._win_alone = False
             ctrl = VK_CONTROL in pressed
@@ -59,7 +81,7 @@ class KeyWatcher:
             if VK_RMENU in pressed:  # AltGr (= Ctrl + Alt): se está escribiendo un carácter
                 ctrl = alt = False
             shift = VK_SHIFT in pressed
-            name = SPECIAL.get(vk) or TYPING.get(vk)
+            name = key_name(vk)
             if name is None:
                 continue
             if not (ctrl or alt or win) and vk not in SPECIAL:

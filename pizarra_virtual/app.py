@@ -2,6 +2,7 @@
 sesiones, capturas, bandeja del sistema y atajos."""
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
 from . import templates
 from .items import (
     ClearItem, DeleteItem, DuplicateItem, ImageItem, NoteItem, StampItem, TextEditItem, TextItem, TransformItem,
-    flatten,
+    resolve_items,
 )
 from .timer import TimerWindow
 from .overlay import Overlay, make_stamp_cursor, make_tool_cursor, now_ms
@@ -47,10 +48,18 @@ SPOTLIGHT_MIN, SPOTLIGHT_MAX, SPOTLIGHT_DEFAULT = 60, 600, 170
 SPOTLIGHT_SHAPES = {"circle": "Círculo", "rect": "Rectángulo"}
 MANUAL_NAME = "Manual de usuario.pdf"
 PDF_SCALE, PDF_MAX_SIDE = 2.0, 3000  # resolución de las páginas del PDF
+NOTICE_BOX_MS = 15000  # sin bandeja del sistema, el aviso de error se cierra solo
 
 
 def screen_key(screen) -> str:
-    return screen.name() or f"screen-{id(screen)}"
+    """Nombre estable de una pantalla (para asociarle sus dibujos al volver a abrir una sesión)."""
+    if screen.name():
+        return screen.name()
+    ident = "-".join(x for x in (screen.manufacturer(), screen.model(), screen.serialNumber()) if x)
+    if ident:
+        return ident
+    geo = screen.geometry()
+    return f"pantalla-{geo.x()},{geo.y()}"
 
 
 def documents_dir() -> str:
@@ -86,7 +95,9 @@ class Controller(QObject):
         self.pages: list[Page] = [Page()]
         self.page_index = 0
         self.session_path: str | None = None
-        self.dirty = False
+        self._dirty = False
+        self._edits = 0  # cambios hechos (para no guardar dos copias de recuperación iguales)
+        self._recovered_edits = -1
 
         # Estado de herramientas
         self.tool = Tool.BRUSH
@@ -106,6 +117,7 @@ class Controller(QObject):
         self.curtain_side = "top"  # lado desde el que se descubre la cortina
         self.show_keys = False  # mostrar en pantalla los atajos de teclado que se pulsan
         # Modo táctil: barra con botones grandes. Por defecto, activo si hay pantalla táctil.
+        self._touch_chosen = self._basic_chosen = False  # el usuario eligió el modo (si no, se detecta)
         self.touch_mode = winutil.has_touch_screen()
         # Barra básica (lo más usado). Por defecto, en pantallas bajas (p. ej. notebooks de 1366x768),
         # donde la barra completa no cabe en una columna.
@@ -133,10 +145,14 @@ class Controller(QObject):
         self.key_state = lambda: winutil.pressed_keys(keyview.KEYS)  # teclas pulsadas (se sustituye en pruebas)
         self._key_watcher = keyview.KeyWatcher()
         self._crop: dict | None = None  # recorte en curso: destino y estado a restaurar
+        self._timer_was_visible = False  # (el temporizador se oculta durante las capturas)
+        self._message_is_capture = False  # el último aviso es de una captura (clic: abre la carpeta)
+        self._rebuild_pending = False
         self._touch_contacts = touchcontact.install()  # tamaño real de los toques (palma)
 
         self.toolbar = Toolbar(self)
         self.hotkeys = GlobalHotkeys(self) if enable_hotkeys else None
+        self._tray_wanted = enable_tray
         self.tray = self._build_tray() if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
 
         for s in QGuiApplication.screens():
@@ -160,16 +176,18 @@ class Controller(QObject):
         failed = self._register_hotkeys()
         if self.tray is not None:
             self.tray.show()
-            msg = "Ctrl+Alt+D activa/desactiva el dibujo. Ctrl+Alt+H oculta la pizarra."
-            if failed:
-                msg += "\nNo se pudieron registrar: " + ", ".join(failed) + " (en uso por otra app)."
-            self.notify("Pizarra Virtual activa", msg)
-        recovered = self.settings.value("recovered_session")
+        # Un solo aviso (un globo nuevo reemplaza al anterior y el primero no llegaría a leerse)
+        title = "Pizarra Virtual activa"
+        msg = "Ctrl+Alt+D activa/desactiva el dibujo. Ctrl+Alt+H oculta la pizarra."
+        recovered = [path for path in self._recovered_list() if os.path.isfile(path)]
+        self.settings.remove("recovered_session")
         if recovered:
-            self.settings.remove("recovered_session")
-            if os.path.isfile(str(recovered)):
-                self.notify("Se recuperaron cambios sin guardar",
-                            f"Al cerrarse Windows se guardaron en:\n{recovered}\n(Ábrelo con Ctrl+O)")
+            title = "Se recuperaron cambios sin guardar"
+            msg = "Al cerrarse Windows se guardaron en:\n" + "\n".join(recovered) + "\n(Ábrelo con Ctrl+O)"
+        if failed:
+            msg += "\nNo se pudieron registrar: " + ", ".join(failed) + " (en uso por otra app)."
+        if self.tray is not None or recovered:
+            self.notify(title, msg)
 
     def quit(self) -> None:
         self._finish_all()
@@ -226,17 +244,29 @@ class Controller(QObject):
         self._finish_all()
         if not self.dirty or not any(pg.has_content() for pg in self.pages):
             return None
+        if self._recovered_edits == self._edits:
+            return None  # ya se guardó una copia y no cambió nada desde entonces
         name = "Recuperada " + datetime.now().strftime("%Y-%m-%d %H-%M-%S") + session.FILE_EXTENSION
         try:
             path = session.save_session(os.path.join(documents_dir(), name), self.pages, self.screen_keys())
         except (OSError, ValueError):
             log.exception("No se pudo guardar la copia de recuperación")
             return None
-        self.dirty = False
-        self.settings.setValue("recovered_session", path)
+        # (sigue «sin guardar»: si Windows no llega a cerrarse, al salir se pregunta como siempre)
+        self._recovered_edits = self._edits
+        pending = [str(x) for x in self._recovered_list() if str(x) != path]
+        self.settings.setValue("recovered_session", "\n".join(pending + [path]))
         self.settings.sync()
         log.info("Cambios sin guardar copiados en %s", path)
         return path
+
+    def _recovered_list(self) -> list[str]:
+        value = self.settings.value("recovered_session")
+        if not value:
+            return []
+        if isinstance(value, (list, tuple)):
+            return [str(v) for v in value if v]
+        return [line for line in str(value).splitlines() if line]
 
     def shutdown(self) -> None:
         """Libera atajos, temporizadores y ventanas (al salir; también lo usan las pruebas)."""
@@ -247,7 +277,7 @@ class Controller(QObject):
         self.app.removeEventFilter(self)
         touchcontact.uninstall(self._touch_contacts)
         if self.hotkeys is not None:
-            self.hotkeys.unregister_all()
+            self.hotkeys.close()
         if self.tray is not None:
             self.tray.hide()
         for ov in list(self.overlays.values()):
@@ -338,6 +368,17 @@ class Controller(QObject):
     def size_for(self, tool: Tool) -> int:
         return self.sizes[tool]
 
+    @property
+    def dirty(self) -> bool:
+        """Hay cambios sin guardar."""
+        return self._dirty
+
+    @dirty.setter
+    def dirty(self, value: bool) -> None:
+        if value:
+            self._edits += 1
+        self._dirty = bool(value)
+
     def opacity_for(self, tool: Tool) -> int:
         return self.opacities[tool]
 
@@ -347,6 +388,9 @@ class Controller(QObject):
             self.extra_shape = tool
         if tool != Tool.TEXT:
             self._finish_all()
+        else:  # (un texto abierto sigue abierto, pero la selección ya no tiene sentido)
+            for ov in self.overlays.values():
+                ov.clear_selection()
         self.tool = tool
         if not self.drawing:
             self.set_drawing(True)
@@ -416,9 +460,11 @@ class Controller(QObject):
             self.set_tool(self.extra_shape if self.extra_shape in order else Tool.HEXAGON)
 
     def next_stamp_number(self) -> int:
-        """Siguiente número para el sello «número» en la página (sigue la cuenta tras deshacer)."""
-        items = flatten([item for _, item in self.history])
-        nums = [int(i.label) for i in items if isinstance(i, StampItem) and i.kind == "number" and i.label.isdigit()]
+        """Siguiente número para el sello «número» en la página (sigue la cuenta tras deshacer).
+        Cuenta los sellos que se ven: no los eliminados ni los de antes de «Borrar todo»."""
+        items = resolve_items([item for _, item in self.history])
+        nums = [int(i.label) for i in items if isinstance(i, StampItem) and i.kind == "number"
+                and i.label.isascii() and i.label.isdigit()]
         return max(nums, default=0) + 1
 
     def make_stamp(self, x: float, y: float) -> StampItem:
@@ -548,10 +594,6 @@ class Controller(QObject):
     @property
     def background(self) -> str:
         return self.page.background
-
-    @background.setter
-    def background(self, key: str) -> None:
-        self.page.background = key
 
     @property
     def pattern(self) -> str:
@@ -690,8 +732,11 @@ class Controller(QObject):
     def eventFilter(self, obj, ev):  # noqa: N802 (API de Qt)
         """Mientras se escribe un texto, todas las teclas van al texto (no a los atajos)."""
         if self.text_editor is not None and ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
-            if QApplication.activeModalWidget() is not None:  # p. ej. el selector de color
-                return False
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                return False  # p. ej. el selector de color o un menú abierto
+            win = QApplication.activeWindow()
+            if win is not None and win is not self.toolbar and win not in self.overlays.values():
+                return False  # otra ventana del programa (p. ej. el temporizador) usa sus teclas
             if ev.key() == Qt.Key.Key_F4 and ev.modifiers() & Qt.KeyboardModifier.AltModifier:
                 return False  # Alt+F4 siempre cierra el programa, también mientras se escribe
             if ev.type() == QEvent.Type.ShortcutOverride:
@@ -710,6 +755,8 @@ class Controller(QObject):
 
     def ensure_ticking(self) -> None:
         if not self._fx_timer.isActive():
+            # Lo que esté pulsado ahora (p. ej. el clic que activó «Resaltar») no es un clic nuevo
+            self._prev_buttons = self.button_state()
             self._fx_timer.start()
             self._tick()
 
@@ -794,7 +841,9 @@ class Controller(QObject):
         if on == self.touch_mode:
             return
         self.touch_mode = on
-        QTimer.singleShot(0, self._rebuild_toolbar)
+        self._touch_chosen = True
+        self.settings.setValue("touch_mode", "true" if on else "false")
+        self._schedule_toolbar_rebuild()
         self._changed(cursor=True, repaint=True)
 
     def toggle_touch_mode(self) -> None:
@@ -811,14 +860,23 @@ class Controller(QObject):
         if on == self.basic_toolbar:
             return
         self.basic_toolbar = on
+        self._basic_chosen = True
         self.settings.setValue("basic_toolbar", "true" if on else "false")
-        QTimer.singleShot(0, self._rebuild_toolbar)  # después de terminar el clic que lo pidió
+        self._schedule_toolbar_rebuild()
         self._changed()
 
     def toggle_basic_toolbar(self) -> None:
         self.set_basic_toolbar(not self.basic_toolbar)
 
+    def _schedule_toolbar_rebuild(self) -> None:
+        """Reconstruye la barra después de terminar el clic que lo pidió (una sola vez aunque se
+        pida varias veces seguidas)."""
+        if not self._rebuild_pending:
+            self._rebuild_pending = True
+            QTimer.singleShot(0, self._rebuild_toolbar)
+
     def _rebuild_toolbar(self) -> None:
+        self._rebuild_pending = False
         if self._shutting_down:
             return
         old = self.toolbar
@@ -968,6 +1026,8 @@ class Controller(QObject):
         QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_start_zoom(screen, ov, anchor, toolbar_visible))
 
     def _do_start_zoom(self, screen, ov: Overlay, anchor: QPointF, toolbar_visible: bool) -> None:
+        if self._shutting_down:  # (se cerró el programa durante la pausa)
+            return
         try:
             self._check_screen_still_here(ov)
             shot = capture.grab_screen(screen)
@@ -1012,10 +1072,14 @@ class Controller(QObject):
         self._capturing = True
         restore = {"drawing": self.drawing, "visible": self.visible, "to_board": to_board}
         if ov.zoom_active:  # se recorta lo que se ve ampliado
-            shot = ov.render_view(with_drawing)
-            ov.end_zoom()
-            self._begin_crop(ov, shot, restore)
-            self._capturing = False
+            try:
+                shot = ov.render_view(with_drawing)
+                ov.end_zoom()
+                self._begin_crop(ov, shot, restore)
+            except Exception as exc:  # pragma: no cover - errores del sistema
+                self._crop_failed(ov, restore, exc)
+            finally:
+                self._capturing = False  # (nunca queda bloqueado: zoom, capturas y atajos)
             return
         sheet = self.sheet_visible
         toolbar_visible = self.toolbar.isVisible()
@@ -1031,8 +1095,20 @@ class Controller(QObject):
         if ov not in self.overlays.values():
             raise OSError("La pantalla se desconectó")
 
+    def _crop_failed(self, ov: Overlay, restore: dict, exc: Exception) -> None:
+        """No se pudo empezar el recorte: se avisa y, si ya se había cambiado de modo, se vuelve
+        al anterior (no queda la pizarra en «Dibujando» ni un recorte a medias)."""
+        log.exception("No se pudo iniciar el recorte")
+        self.notify("Error al recortar", str(exc), error=True)
+        if self._crop is not None:
+            self._crop = None
+            ov.end_crop()
+            self._restore_after_crop(restore)
+
     def _do_start_crop(self, screen, ov: Overlay, with_drawing: bool, sheet: bool, restore: dict,
                        toolbar_visible: bool) -> None:
+        if self._shutting_down:  # (se cerró el programa durante la pausa)
+            return
         try:
             self._check_screen_still_here(ov)
             shot = capture.grab_screen(screen)
@@ -1045,9 +1121,7 @@ class Controller(QObject):
                                                ov.pattern_image() if sheet else None)
             self._begin_crop(ov, shot, restore)
         except Exception as exc:  # pragma: no cover - errores del sistema
-            log.exception("No se pudo iniciar el recorte")
-            self.notify("Error al recortar", str(exc), error=True)
-            self._crop = None
+            self._crop_failed(ov, restore, exc)
         finally:
             for o in self.overlays.values():
                 if self.visible:
@@ -1055,7 +1129,8 @@ class Controller(QObject):
                     o.apply_input_mode()
             self._restore_timer_after_grab()
             if toolbar_visible or self.drawing:
-                self._raise_toolbar(activate=True)
+                # (en «Ratón libre» no se le quita el foco a la aplicación de debajo)
+                self._raise_toolbar(activate=self.drawing)
             self._capturing = False
             self._changed(cursor=True)
 
@@ -1107,7 +1182,7 @@ class Controller(QObject):
             path = capture.save_capture(img)
             self.last_capture = path
             QGuiApplication.clipboard().setImage(img)
-            self.notify("Recorte guardado", f"{path}\n(También se copió al portapapeles)")
+            self.notify("Recorte guardado", f"{path}\n(También se copió al portapapeles)", capture=True)
         except Exception as exc:  # pragma: no cover - errores de E/S del sistema
             log.exception("No se pudo guardar el recorte")
             self.notify("Error al recortar", str(exc), error=True)
@@ -1200,6 +1275,8 @@ class Controller(QObject):
         if ov is None:
             return False
         uids = [i.uid for i in ov.selected_items()]
+        if not uids:  # (la selección ya no existe: p. ej. se deshizo lo seleccionado)
+            return False
         new = [uuid.uuid4().hex for _ in uids]
         ov.clear_selection()
         self.push(ov.key, DuplicateItem(uids, new))
@@ -1284,7 +1361,7 @@ class Controller(QObject):
         if ov is None:
             return False
         item = TextItem(self.color.getRgb(), float(self.sizes[Tool.TEXT]), self.opacities[Tool.TEXT] / 100.0,
-                        at.x(), at.y(), "".join(ch for ch in text if ch == "\n" or ch.isprintable()), self.text_bold)
+                        at.x(), at.y(), render.pasteable_text(text), self.text_bold)
         self.push(ov.key, item)
         ov.apply_item(item)
         self.set_tool(Tool.SELECT)
@@ -1455,7 +1532,8 @@ class Controller(QObject):
                     p.scale(0.01, 0.01)
                     for item in page.items_for(key):
                         render.item_rect(item)
-                        render.draw_item(p, item)
+                        if not isinstance(item, ImageItem):  # (una imagen dañada se dibuja vacía)
+                            render.draw_item(p, item)
                 finally:
                     p.end()
 
@@ -1604,7 +1682,7 @@ class Controller(QObject):
             path = capture.save_capture(img)
             self.last_capture = path
             QGuiApplication.clipboard().setImage(img)
-            self.notify("Captura guardada", f"{path}\n(También se copió al portapapeles)")
+            self.notify("Captura guardada", f"{path}\n(También se copió al portapapeles)", capture=True)
             log.info("Captura guardada en %s", path)
         except Exception as exc:  # pragma: no cover - errores de E/S del sistema
             log.exception("Error al capturar la pantalla")
@@ -1626,7 +1704,7 @@ class Controller(QObject):
             self.timer_window.hide()
 
     def _restore_timer_after_grab(self) -> None:
-        if getattr(self, "_timer_was_visible", False) and self.timer_window is not None:
+        if self._timer_was_visible and self.timer_window is not None:
             self.timer_window.show()
             self.timer_window.raise_()
         self._timer_was_visible = False
@@ -1710,15 +1788,27 @@ class Controller(QObject):
             self.toggle_drawing()
 
     def _on_message_clicked(self) -> None:
-        if self.last_capture:
+        if self._message_is_capture and self.last_capture:  # (solo el aviso de una captura)
             self.open_captures_folder()
 
-    def notify(self, title: str, message: str, error: bool = False) -> None:
+    def notify(self, title: str, message: str, error: bool = False, capture: bool = False) -> None:
+        """Aviso en un globo junto al reloj. ``capture``: al hacer clic se abre la carpeta."""
+        self._message_is_capture = capture
         if self.tray is not None and self.tray.isVisible():
             icon = QSystemTrayIcon.MessageIcon.Critical if error else QSystemTrayIcon.MessageIcon.Information
             self.tray.showMessage(title, message, icon, 4000)
-        else:
-            log.info("%s: %s", title, message)
+            return
+        log.info("%s: %s", title, message)
+        if error and self._tray_wanted and not self._shutting_down:
+            # Sin bandeja del sistema los errores no se pueden perder en el registro: cuadro que
+            # no bloquea, siempre encima, y que se cierra solo
+            box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok,
+                              self.toolbar)
+            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.setModal(False)
+            box.show()
+            QTimer.singleShot(NOTICE_BOX_MS, box.close)
 
     def build_help_dialog(self) -> QDialog:
         """Ayuda con desplazamiento: siempre cabe en la pantalla (en un notebook de 1366x768 la
@@ -1728,7 +1818,8 @@ class Controller(QObject):
         layout = QVBoxLayout(dlg)
         view = QTextBrowser(dlg)
         view.setOpenExternalLinks(False)
-        view.setHtml(HELP_HTML.format(version=__version__, folder=capture.captures_dir()))
+        folder = os.path.join(capture.pictures_dir(), capture.CAPTURES_FOLDER_NAME)  # (sin crearla)
+        view.setHtml(HELP_HTML.format(version=__version__, folder=html.escape(folder)))
         layout.addWidget(view)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
         buttons.accepted.connect(dlg.accept)
@@ -1743,7 +1834,9 @@ class Controller(QObject):
         return dlg
 
     def show_help(self) -> None:
-        self.build_help_dialog().exec()
+        dlg = self.build_help_dialog()
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # (no se acumula uno por cada F1)
+        dlg.exec()
 
     def open_manual(self) -> None:
         path = manual_path()
@@ -1828,9 +1921,11 @@ class Controller(QObject):
             basic = s.value("basic_toolbar")
             if basic is not None:  # si nunca se eligió, depende del alto de la pantalla
                 self.basic_toolbar = str(basic).lower() == "true"
+                self._basic_chosen = True
             touch = s.value("touch_mode")
             if touch is not None:  # si nunca se eligió, depende de si hay pantalla táctil
                 self.touch_mode = str(touch).lower() == "true"
+                self._touch_chosen = True
 
         for step in (tool, brush, color, lambda: amounts("sizes", self.sizes),
                      lambda: amounts("opacities", self.opacities), flags, stamp, extra, page, spotlight,
@@ -1858,8 +1953,11 @@ class Controller(QObject):
         s.setValue("spotlight_shape", self.spotlight_shape)
         s.setValue("note_color", self.note_color)
         s.setValue("curtain_side", self.curtain_side)
-        s.setValue("touch_mode", "true" if self.touch_mode else "false")
-        s.setValue("basic_toolbar", "true" if self.basic_toolbar else "false")
+        # Solo si el usuario los eligió: si no, se siguen detectando solos (pantalla táctil, alto)
+        if self._touch_chosen:
+            s.setValue("touch_mode", "true" if self.touch_mode else "false")
+        if self._basic_chosen:
+            s.setValue("basic_toolbar", "true" if self.basic_toolbar else "false")
         s.sync()
 
 

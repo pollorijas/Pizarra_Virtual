@@ -21,7 +21,9 @@ WM_POINTERDOWN = 0x0246
 WM_POINTERUP = 0x0247
 PT_TOUCH = 2
 TOUCH_MASK_CONTACTAREA = 0x1
-RECENT_S = 0.5  # el dato vale para el toque que empieza ahora (no para uno antiguo)
+# El tamaño vale si se informó hace poco: al apoyar el dedo o, si Windows lo da un instante
+# después, en un movimiento del mismo toque (no el de un toque antiguo que quedó registrado)
+RECENT_S = 0.5
 
 if IS_WINDOWS:
     import ctypes
@@ -54,7 +56,7 @@ class TouchContacts(QAbstractNativeEventFilter):
     def __init__(self):
         super().__init__()
         self.sizes: dict[int, float] = {}  # pid -> ancho del contacto (píxeles físicos)
-        self.when = 0.0  # cuándo cambió por última vez
+        self.when = 0.0  # cuándo se informó por última vez (al apoyar o al mover un toque)
 
     def set(self, pid: int, size: float) -> None:
         self.sizes[pid] = size

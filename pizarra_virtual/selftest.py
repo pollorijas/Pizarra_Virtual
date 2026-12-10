@@ -1,7 +1,8 @@
 """Autodiagnóstico sin interfaz: ``PizarraVirtual.exe --selftest``.
 
-Comprueba que Qt y sus plugins se cargan desde el ejecutable empaquetado y que
-todas las herramientas producen píxeles. Devuelve 0 si todo es correcto.
+Comprueba que Qt y sus plugins se cargan desde el ejecutable empaquetado, que las
+herramientas de dibujo (trazos, figuras, texto y pautas) producen píxeles, que los iconos
+se cargan, que están las traducciones de Qt al español y que se puede guardar una captura PNG. Devuelve 0 si todo es correcto.
 """
 from __future__ import annotations
 
@@ -185,7 +186,14 @@ def run() -> int:
             ok = False
     for name in ("brush", "pencil", "pen", "highlighter", "eraser", "camera", "power"):
         if icons.icon(name).isNull():
+            log.error("selftest: el icono %s está vacío", name)
             ok = False
+    from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
+
+    tr_path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if not QTranslator().load(QLocale("es"), "qtbase", "_", tr_path):
+        log.error("selftest: falta la traducción qtbase_es.qm en %s", tr_path)
+        ok = False
     img = icons.app_icon_image(64)
     with tempfile.TemporaryDirectory() as tmp:
         path = save_capture(img, tmp)

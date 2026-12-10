@@ -314,7 +314,7 @@ def _pdf(p, c):
     p.drawRoundedRect(QRectF(2, 12, 15, 8), 2, 2)
     f = QFont()
     f.setBold(True)
-    f.setPixelSize(7)
+    f.setPixelSize(8)
     p.setFont(f)
     p.setPen(QColor(255, 255, 255))
     p.drawText(QRectF(2, 12, 15, 8), Qt.AlignmentFlag.AlignCenter, "PDF")
@@ -374,7 +374,7 @@ def _stamp_icon(kind: str):
 
 
 def _shapes_more(p, c):
-    """Más figuras: hexágono, estrella pequeña y flecha curva."""
+    """Más figuras: un hexágono con un punto (hay más en el menú)."""
     _shape_icon("hexagon")(p, c)
     p.setPen(_pen(c, 1.4))
     p.setBrush(c)
@@ -478,7 +478,7 @@ def _note(p, c):
 
 
 def _cover(p, c):
-    """Tapar zona: rectángulo oscuro con un signo de interrogación sobre unas líneas de texto."""
+    """Tapar zona: rectángulo azul con un signo de interrogación sobre unas líneas de texto."""
     p.setPen(_pen(c, 1.4))
     for y in (5, 9, 19):
         p.drawLine(QPointF(3, y), QPointF(21, y))
@@ -486,11 +486,11 @@ def _cover(p, c):
     p.setBrush(QColor(80, 140, 230))
     p.drawRoundedRect(QRectF(6, 11, 13, 6.5), 1.5, 1.5)
     f = QFont()
-    f.setPixelSize(6)
+    f.setPixelSize(7)
     f.setBold(True)
     p.setFont(f)
     p.setPen(QColor(255, 255, 255))
-    p.drawText(QRectF(6, 11, 13, 6.5), Qt.AlignmentFlag.AlignCenter, "?")
+    p.drawText(QRectF(6, 10.5, 13, 7.5), Qt.AlignmentFlag.AlignCenter, "?")
 
 
 def _crop(p, c):
@@ -516,7 +516,7 @@ def _keys(p, c):
     f.setBold(True)
     p.setFont(f)
     p.drawText(QRectF(1.5, 7, 12, 10), Qt.AlignmentFlag.AlignCenter, "Ctrl")
-    f.setPixelSize(6)
+    f.setPixelSize(7)
     p.setFont(f)
     p.drawText(QRectF(15.5, 7, 7, 10), Qt.AlignmentFlag.AlignCenter, "C")
     p.setPen(_pen(QColor(255, 186, 0), 1.3))
@@ -575,7 +575,7 @@ def _compass(p, c):
     """Compás abierto sobre un arco."""
     p.setPen(_pen(QColor(79, 156, 249), 1.3))
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawArc(QRectF(-6, 2, 36, 36), 45 * 16, 90 * 16)
+    p.drawArc(QRectF(-4, 4, 32, 32), 45 * 16, 90 * 16)  # (dentro del cuadro de 24)
     p.setPen(_pen(c, 1.8))
     p.drawLine(QPointF(12, 5), QPointF(5.5, 20))
     p.drawLine(QPointF(12, 5), QPointF(18.5, 20))
@@ -635,16 +635,22 @@ def icon_pixmap(name: str, color: str = FG, size: int = 24, scale: int = 3) -> Q
     pm.fill(Qt.GlobalColor.transparent)
     pm.setDevicePixelRatio(scale)
     p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.scale(size / 24.0, size / 24.0)
-    _ICONS[name](p, QColor(color))
-    p.end()
+    try:  # (si un icono falla, el pintor no queda activo y se ve el error real)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(size / 24.0, size / 24.0)
+        _ICONS[name](p, QColor(color))
+    finally:
+        p.end()
     return pm
 
 
 @lru_cache(maxsize=None)
 def icon(name: str, color: str = FG) -> QIcon:
-    return QIcon(icon_pixmap(name, color))
+    """Icono vectorial en dos resoluciones: nítido también con botones táctiles a escala 300 %."""
+    ic = QIcon()
+    for scale in (3, 6):
+        ic.addPixmap(icon_pixmap(name, color, scale=scale))
+    return ic
 
 
 @lru_cache(maxsize=None)
