@@ -9,7 +9,7 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
-## [Sin publicar]
+## [1.5.5] - 2026-12-10
 
 ### Corregido (graves, de la revisión de código a ciegas)
 - Desconectar un monitor o un proyector ya no cierra el programa (la ventana de esa pantalla
