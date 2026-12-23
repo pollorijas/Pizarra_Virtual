@@ -9,7 +9,7 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
-## [Sin publicar]
+## [1.6.0] - 2026-12-23
 
 ### Añadido
 - **Autoguardado**: cada medio minuto se guarda una copia de lo que falta por guardar, también del
