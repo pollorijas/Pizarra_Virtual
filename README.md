@@ -68,7 +68,7 @@ el **Manual de usuario** en PDF.
 | **Mostrar teclas pulsadas** | **Ctrl+Alt+K** o el botón del teclado: los atajos (Ctrl + C, Alt + Tab, Win + D…) y teclas especiales (Intro, Esc, flechas, F1…) que se pulsan en cualquier programa aparecen abajo en el centro; las repeticiones se cuentan (×2). El texto que se escribe nunca se muestra. |
 | **Pantalla táctil y modo táctil** | Un dedo dibuja; **dos dedos** (toque) deshacen y **tres** rehacen; con el zoom, **pellizcar** acerca y aleja; la **palma** borra (si la pantalla informa el tamaño del contacto). El **modo táctil** (botón de la mano en la barra) agranda botones, menús y deslizadores; se activa solo si hay pantalla táctil y sirve también sin ella. |
 | **Páginas** | Varias páginas por clase, cada una con su dibujo, historial, fondo y pauta. **N** crea una nueva, **AvPág / RePág** pasan de página (compatible con presentadores inalámbricos). |
-| **Sesiones y PDF** | **Guardar / abrir** la clase en un archivo `.pizarra` (Ctrl+S / Ctrl+O) y **exportar a PDF** (Ctrl+P) con una página del PDF por página de la pizarra. |
+| **Sesiones y PDF** | **Guardar / abrir** la clase en un archivo `.pizarra` (Ctrl+S / Ctrl+O) y **exportar a PDF** (Ctrl+P) con una página del PDF por página de la pizarra. **Autoguardado** cada medio minuto y recuperación si el equipo se cuelga. |
 | **Zoom** | **Z**, **Ctrl+Alt+Z** o el botón de la lupa: congela la pantalla donde está el cursor y la amplía (2× al empezar, de 1× a 10×) para hacer énfasis en un detalle. **Rueda** para acercar/alejar centrado en el cursor, **clic derecho (o central) y arrastrar** para moverse, **Esc** para salir. Se puede dibujar encima con cualquier herramienta: los trazos quedan colocados sobre el contenido real al salir del zoom. |
 | **Deshacer / rehacer** | Historial ilimitado (también para la goma y «Borrar todo»). |
 | **Captura de pantalla** | Con o sin el trazado, de la pantalla actual o de todas, guardada en `%USERPROFILE%\Pictures\Capturas Pizarra` (la carpeta se crea si no existe) y copiada al portapapeles. |
@@ -174,7 +174,7 @@ deshacer, rehacer, borrar todo · zoom, captura, carpeta de capturas · ocultar,
 | **N** | Página nueva |
 | **AvPág / RePág** | Página siguiente / anterior |
 | **Ctrl+S** · **Ctrl+Shift+S** | Guardar sesión · Guardar como |
-| **Ctrl+O** · **Ctrl+P** | Abrir sesión · Exportar a PDF |
+| **Ctrl+O** · **Ctrl+N** · **Ctrl+P** | Abrir sesión · Nueva sesión · Exportar a PDF |
 | **Esc** | Cancelar el recorte o salir del zoom; si no, quitar la selección o pasar a «Ratón libre» |
 | **F1** | Ayuda con la lista de atajos |
 

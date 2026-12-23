@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon,
     QTextBrowser, QVBoxLayout,
 )
+from shiboken6 import isValid
 
-from . import __version__, capture, icons, instruments, keyview, render, session, touchcontact, winutil
+from . import __version__, autosave, capture, icons, instruments, keyview, render, session, touchcontact, winutil
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
 from . import templates
 from .items import (
@@ -98,6 +99,10 @@ class Controller(QObject):
         self._dirty = False
         self._edits = 0  # cambios hechos (para no guardar dos copias de recuperación iguales)
         self._recovered_edits = -1
+        self._own_recoveries: list[str] = []  # copias «Recuperada» hechas en esta ejecución
+        self._recovery_open: str | None = None  # copia recuperada que se está usando (se borra al guardar)
+        self._recovery_box: QMessageBox | None = None  # pregunta de recuperación abierta
+        self._suggested_name = ""  # nombre que se propone al guardar una clase recuperada
 
         # Estado de herramientas
         self.tool = Tool.BRUSH
@@ -150,6 +155,8 @@ class Controller(QObject):
         self._rebuild_pending = False
         self._touch_contacts = touchcontact.install()  # tamaño real de los toques (palma)
 
+        self.autosaver = autosave.AutoSaver(winutil.app_data_dir(), self._autosave_snapshot,
+                                            self._on_autosave_error, self)
         self.toolbar = Toolbar(self)
         self.hotkeys = GlobalHotkeys(self) if enable_hotkeys else None
         self._tray_wanted = enable_tray
@@ -179,20 +186,55 @@ class Controller(QObject):
         # Un solo aviso (un globo nuevo reemplaza al anterior y el primero no llegaría a leerse)
         title = "Pizarra Virtual activa"
         msg = "Ctrl+Alt+D activa/desactiva el dibujo. Ctrl+Alt+H oculta la pizarra."
-        recovered = [path for path in self._recovered_list() if os.path.isfile(path)]
-        self.settings.remove("recovered_session")
-        if recovered:
-            title = "Se recuperaron cambios sin guardar"
-            msg = "Al cerrarse Windows se guardaron en:\n" + "\n".join(recovered) + "\n(Ábrelo con Ctrl+O)"
+        self._set_recovered_list(self._recovered_list() + self.autosaver.adopt(documents_dir()))
+        self.autosaver.start()
         if failed:
             msg += "\nNo se pudieron registrar: " + ", ".join(failed) + " (en uso por otra app)."
-        if self.tray is not None or recovered:
+        if self.tray is not None:
             self.notify(title, msg)
+        if self._recovered_list():
+            QTimer.singleShot(0, self.ask_recovery)
+
+    def ask_recovery(self) -> None:
+        """Pregunta (en un cuadro que no desaparece solo) si se recupera el trabajo sin guardar de
+        la última vez. No bloquea el arranque; si no se llega a responder, se pregunta la próxima vez."""
+        found = [path for path in self._recovered_list() if os.path.isfile(path)]
+        if not found or self._shutting_down:
+            self._set_recovered_list([])
+            return
+        path = max(found, key=os.path.getmtime)
+        when = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d-%m-%Y a las %H:%M")
+        name = autosave.original_name(path)
+        what = f"la clase «{name}»" if name else "una clase que no tenía nombre"
+        text = f"La última vez quedó trabajo sin guardar de {what}, del {when}."
+        info = "Si ahora no la recuperas, queda en la carpeta Documentos\\Pizarra Virtual, con un nombre " \
+               "que empieza por «Recuperada»."
+        if len(found) > 1:
+            info += f" Allí hay {len(found) - 1} más."
+        box = QMessageBox(QMessageBox.Icon.Question, "Recuperar trabajo sin guardar", text,
+                          QMessageBox.StandardButton.NoButton, self.toolbar)
+        box.setInformativeText(info)
+        yes = box.addButton("Recuperar", QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton("Ahora no", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(yes)
+        box.setEscapeButton(later)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        def answered(button):
+            self._set_recovered_list([])
+            if button is yes:
+                self.open_session(path)
+
+        box.buttonClicked.connect(answered)
+        self._recovery_box = box
+        box.open()
 
     def quit(self) -> None:
         self._finish_all()
         if not self.confirm_discard("salir"):
             return
+        self._drop_backups()  # se guardó, o se eligió no guardar
         self.toolbar.save_position()
         self._save_settings()
         self.shutdown()
@@ -242,21 +284,23 @@ class Controller(QObject):
         """Guarda los cambios sin guardar en «Documentos\\Pizarra Virtual\\Recuperada …» y lo
         avisa al volver a abrir el programa."""
         self._finish_all()
-        if not self.dirty or not any(pg.has_content() for pg in self.pages):
+        if not self.dirty or not self.has_content():
+            self.autosaver.discard()
             return None
         if self._recovered_edits == self._edits:
             return None  # ya se guardó una copia y no cambió nada desde entonces
-        name = "Recuperada " + datetime.now().strftime("%Y-%m-%d %H-%M-%S") + session.FILE_EXTENSION
+        name = autosave.recovered_name(datetime.now(), self.file_name())
         try:
-            path = session.save_session(os.path.join(documents_dir(), name), self.pages, self.screen_keys())
+            path = session.save_session(autosave.free_path(documents_dir(), name), self.pages, self.screen_keys(),
+                                        trim=False)
         except (OSError, ValueError):
             log.exception("No se pudo guardar la copia de recuperación")
             return None
         # (sigue «sin guardar»: si Windows no llega a cerrarse, al salir se pregunta como siempre)
         self._recovered_edits = self._edits
-        pending = [str(x) for x in self._recovered_list() if str(x) != path]
-        self.settings.setValue("recovered_session", "\n".join(pending + [path]))
-        self.settings.sync()
+        self._own_recoveries.append(path)
+        self._set_recovered_list([x for x in self._recovered_list() if x != path] + [path])
+        self.autosaver.discard()  # (la copia de Documentos la reemplaza)
         log.info("Cambios sin guardar copiados en %s", path)
         return path
 
@@ -268,11 +312,55 @@ class Controller(QObject):
             return [str(v) for v in value if v]
         return [line for line in str(value).splitlines() if line]
 
+    def _set_recovered_list(self, paths: list[str]) -> None:
+        if paths:
+            self.settings.setValue("recovered_session", "\n".join(paths))
+        else:
+            self.settings.remove("recovered_session")
+        self.settings.sync()
+
+    def _drop_backups(self) -> None:
+        """Lo sin guardar ya se guardó (o se eligió no guardarlo): sobran las copias de esta ejecución."""
+        self.autosaver.discard()
+        for path in self._own_recoveries:
+            try:
+                os.remove(path)
+            except OSError:
+                log.info("No se borró la copia %s", path)
+        if self._own_recoveries:
+            self._set_recovered_list([x for x in self._recovered_list() if x not in self._own_recoveries])
+        self._own_recoveries = []
+
+    def _autosave_snapshot(self):
+        """Lo que hay que autoguardar, con el texto que se esté escribiendo (ver ``AutoSaver``)."""
+        if self._shutting_down or not (self.dirty or self.text_editor is not None):
+            return None
+        if self._capturing or any(ov.drawing_busy for ov in self.overlays.values()):
+            return False
+        # (copia de las listas: los elementos del historial no se modifican, así que otro hilo los puede leer)
+        pages = [Page(history=list(pg.history), background=pg.background, pattern=pg.pattern) for pg in self.pages]
+        writing = None
+        for key, ov in self.overlays.items():
+            item = ov.text_in_progress()
+            if item is not None:
+                pages[self.page_index].history.append((key, item))
+                writing = repr(item)
+        if not any(pg.history for pg in pages) or (writing is None and self._recovered_edits == self._edits):
+            return None
+        return (self._edits, writing), pages, self.screen_keys(), self.file_name()
+
+    def _on_autosave_error(self, error: str) -> None:
+        self.notify("No se puede autoguardar", f"{error}\nGuarda la clase con Ctrl+S.", error=True)
+
     def shutdown(self) -> None:
         """Libera atajos, temporizadores y ventanas (al salir; también lo usan las pruebas)."""
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.autosaver.stop()
+        if self._recovery_box is not None and isValid(self._recovery_box):
+            self._recovery_box.close()  # (sin responder: se vuelve a preguntar la próxima vez)
+        self._recovery_box = None
         self._fx_timer.stop()
         self.app.removeEventFilter(self)
         touchcontact.uninstall(self._touch_contacts)
@@ -377,7 +465,31 @@ class Controller(QObject):
     def dirty(self, value: bool) -> None:
         if value:
             self._edits += 1
+        changed = self._dirty != bool(value)
         self._dirty = bool(value)
+        if changed:
+            self._show_file_state()
+
+    def has_content(self) -> bool:
+        return any(pg.has_content() for pg in self.pages)
+
+    def file_name(self) -> str:
+        """Nombre de la clase abierta, sin carpeta ni extensión («» si aún no tiene)."""
+        if self.session_path:
+            return os.path.splitext(os.path.basename(self.session_path))[0]
+        return self._suggested_name
+
+    def file_state(self) -> str:
+        """P. ej. «Fracciones — cambios sin guardar»."""
+        name = self.file_name() if self.session_path else "Clase sin nombre"
+        if self.dirty:
+            return f"{name} — cambios sin guardar"
+        return f"{name} — guardada" if self.session_path else f"{name} — sin cambios"
+
+    def _show_file_state(self) -> None:
+        self.toolbar.sync_title()
+        if self.tray is not None:
+            self.tray.setToolTip(f"Pizarra Virtual {__version__}\n{self.file_state()}")
 
     def opacity_for(self, tool: Tool) -> int:
         return self.opacities[tool]
@@ -1070,6 +1182,7 @@ class Controller(QObject):
             return
         self._finish_all()
         self._capturing = True
+        with_drawing = with_drawing and self.visible  # (lo ocultado no aparece en el recorte)
         restore = {"drawing": self.drawing, "visible": self.visible, "to_board": to_board}
         if ov.zoom_active:  # se recorta lo que se ve ampliado
             try:
@@ -1478,7 +1591,7 @@ class Controller(QObject):
         return path or None
 
     def _session_name(self) -> str:
-        return os.path.splitext(os.path.basename(self.session_path))[0] if self.session_path else "Clase"
+        return self.file_name() or "Clase"
 
     def save_session(self, path: str | None = None, ask: bool = False) -> bool:
         self._finish_all()
@@ -1495,9 +1608,46 @@ class Controller(QObject):
             self._error("No se pudo guardar la sesión", str(exc))
             return False
         self.dirty = False
+        self._drop_backups()
+        opened, self._recovery_open = self._recovery_open, None
+        if opened and os.path.normcase(os.path.abspath(opened)) != os.path.normcase(os.path.abspath(self.session_path)):
+            try:
+                os.remove(opened)  # la copia recuperada ya está guardada con su nombre
+            except OSError:
+                log.info("No se borró la copia recuperada %s", opened)
+        self._suggested_name = ""
+        self._show_file_state()
         self.notify("Sesión guardada", self.session_path)
         self._changed()
         return True
+
+    def new_session(self) -> bool:
+        """Clase nueva: una sola página en blanco (con la misma hoja) y sin archivo."""
+        self._finish_all()
+        if not self.confirm_discard("empezar una sesión nueva"):
+            return False
+        self._replace_session([Page(background=self.page.background, pattern=self.page.pattern)], None)
+        return True
+
+    def _replace_session(self, pages: list[Page], path: str | None, recovered: str | None = None) -> None:
+        """Cambia la clase abierta. Una recuperada queda sin nombre y «sin guardar»: así Ctrl+S
+        pregunta dónde guardarla en vez de dejarla en la copia."""
+        self._drop_backups()
+        self.pages = pages
+        self.page_index = 0
+        self.session_path = path
+        self._recovery_open = recovered
+        self._suggested_name = autosave.original_name(recovered) if recovered else ""
+        self.dirty = recovered is not None
+        self._show_file_state()
+        self._rebuild(None)
+        self._changed(repaint=True)
+
+    @staticmethod
+    def _is_recovery(path: str) -> bool:
+        folder, name = os.path.split(os.path.abspath(path))
+        return name.startswith(autosave.RECOVERED_PREFIX) and \
+            os.path.normcase(folder) == os.path.normcase(os.path.abspath(documents_dir()))
 
     def open_session(self, path: str | None = None) -> bool:
         self._finish_all()
@@ -1513,12 +1663,11 @@ class Controller(QObject):
             log.exception("No se pudo abrir la sesión")
             self._error("No se pudo abrir la sesión", f"{path}\n\n{exc}")
             return False
-        self.pages = pages
-        self.page_index = 0
-        self.session_path = path
-        self.dirty = False
-        self._rebuild(None)
-        self._changed(repaint=True)
+        if self._is_recovery(path):
+            self._own_recoveries = [x for x in self._own_recoveries if x != path]  # (la que se abre no se borra)
+            self._replace_session(pages, None, recovered=path)
+        else:
+            self._replace_session(pages, path)
         return True
 
     def _check_pages(self, pages) -> None:
@@ -1579,7 +1728,8 @@ class Controller(QObject):
 
     def confirm_discard(self, action: str) -> bool:
         """Si hay cambios sin guardar pregunta si guardarlos. False = cancelar la acción."""
-        if not self.dirty or not any(pg.has_content() for pg in self.pages):
+        # (vaciar una clase que está en un archivo sí es un cambio; una pizarra vacía y sin archivo, no)
+        if not self.dirty or not (self.session_path or self.has_content()):
             return True
         box = QMessageBox(QMessageBox.Icon.Question, "Pizarra Virtual",
                           f"Hay cambios sin guardar. ¿Quieres guardarlos antes de {action}?",
@@ -1628,7 +1778,13 @@ class Controller(QObject):
 
     def build_file_menu(self, parent, icon_color: str = icons.FG) -> QMenu:
         menu = QMenu(parent)
+        state = QAction("", menu)  # archivo abierto y si falta guardar
+        state.setEnabled(False)
+        menu.addAction(state)
+        menu.addSeparator()
+        menu.aboutToShow.connect(lambda: state.setText(self.file_state().replace("&", "&&")))
         entries = [
+            ("page_add", "Nueva sesión\tCtrl+N", self.new_session),
             ("folder", "Abrir sesión…\tCtrl+O", self.open_session),
             ("save", "Guardar sesión\tCtrl+S", lambda: self.save_session()),
             ("save", "Guardar sesión como…\tCtrl+Shift+S", lambda: self.save_session(ask=True)),
@@ -1654,6 +1810,7 @@ class Controller(QObject):
         self._finish_all()
         self._capturing = True
         screens = list(QGuiApplication.screens()) if all_screens else [self.current_screen()]
+        with_drawing = with_drawing and self.visible  # (con la pizarra oculta, lo dibujado no sale)
         restore = (self.visible, self.toolbar.isVisible())
         self.toolbar.hide()
         self._hide_timer_for_grab()
@@ -1999,7 +2156,7 @@ El <b>Manual de usuario</b> (PDF) explica todas las funciones.</p>
 <tr><td><b>Z</b> · <b>Esc</b></td><td>Zoom · Salir del zoom o pasar a «Ratón libre»</td></tr>
 <tr><td colspan="2"><br><b>Páginas y archivos</b></td></tr>
 <tr><td><b>AvPág / RePág</b> · <b>N</b></td><td>Página siguiente / anterior · Página nueva</td></tr>
-<tr><td><b>Ctrl+S</b> · <b>Ctrl+O</b> · <b>Ctrl+P</b></td><td>Guardar · Abrir sesión · Exportar a PDF</td></tr>
+<tr><td><b>Ctrl+S</b> · <b>Ctrl+O</b> · <b>Ctrl+N</b> · <b>Ctrl+P</b></td><td>Guardar · Abrir · Nueva sesión · Exportar a PDF</td></tr>
 <tr><td colspan="2"><br><b>Escribiendo texto</b>: Intro = nueva línea · Esc o clic fuera = terminar ·
 Ctrl+V = pegar · flechas, Inicio y Fin = mover el cursor<br>
 <b>Pantalla táctil</b>: un dedo dibuja · toque con dos dedos = deshacer · con tres = rehacer ·

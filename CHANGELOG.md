@@ -9,6 +9,27 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
+## [Sin publicar]
+
+### Añadido
+- **Autoguardado**: cada medio minuto se guarda una copia de lo que falta por guardar, también del
+  texto que se está escribiendo y sin interrumpir el dibujo. Si el equipo se cuelga o se apaga de
+  golpe, al volver a abrir el programa pregunta si se recupera.
+- La cabecera de la barra muestra el **nombre de la clase** y un punto naranja si hay cambios sin
+  guardar; el menú de sesión y el icono junto al reloj lo dicen con palabras.
+- **Nueva sesión** (Ctrl+N).
+
+### Cambiado
+- Lo quitado con «Borrar todo» o eliminado con Seleccionar **ya no queda dentro del archivo** al
+  guardar (antes se podía recuperar deshaciendo). A cambio, después de cerrar y volver a abrir la
+  clase ya no se puede deshacer ese borrado. Lo quitado con la goma sigue en el archivo, tapado.
+- El aviso de trabajo recuperado es un cuadro que espera respuesta, no un globo de unos segundos.
+- Al abrir una copia «Recuperada», Ctrl+S pregunta dónde guardarla, y la copia se borra al hacerlo.
+
+### Corregido
+- Capturar o recortar «con lo dibujado» con la pizarra oculta ya no muestra lo que se había ocultado.
+- Una pizarra vaciada y sin archivo ya no pregunta si se guardan los cambios.
+
 ## [1.5.5] - 2026-12-10
 
 ### Corregido (graves, de la revisión de código a ciegas)

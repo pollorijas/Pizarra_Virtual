@@ -1,6 +1,7 @@
 """Barra de herramientas flotante (siempre visible, arrastrable y plegable)."""
 from __future__ import annotations
 
+import html
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
@@ -371,9 +372,11 @@ class Toolbar(QWidget):
         self._header = header
         hl = QHBoxLayout(header)
         hl.setContentsMargins(0, 0, 0, 0)
-        title = QLabel("⠿ Pizarra")
+        # Nombre de la clase abierta y un punto si hay cambios sin guardar (sin ocupar otra fila)
+        self.title = title = QLabel()
         title.setObjectName("title")
-        title.setToolTip("Arrastra desde aquí para mover la barra")
+        title.setTextFormat(Qt.TextFormat.RichText)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hl.addWidget(title, 1)
         small = int(22 * self.k)
         self.touch_btn = self._tool_button("touch", "Modo táctil: botones y menús más grandes para usar con el dedo\n"
@@ -393,6 +396,10 @@ class Toolbar(QWidget):
         self.quit_btn.clicked.connect(self.ctrl.quit)
         hl.addWidget(self.quit_btn)
         lay.addWidget(header)
+        title.ensurePolished()
+        self._title_width = title.fontMetrics().horizontalAdvance("⠿ Pizarra ●") + 2
+        title.setMinimumWidth(self._title_width)
+        self.sync_title()
 
         # Cuerpo. Barra avanzada: dos bloques que en pantallas bajas (p. ej. 1366x768 al 150 %) se
         # colocan uno al lado del otro. Barra básica: un solo bloque con lo más usado.
@@ -737,6 +744,7 @@ class Toolbar(QWidget):
         add("Ctrl+S", lambda: c.save_session())
         add("Ctrl+Shift+S", lambda: c.save_session(ask=True))
         add("Ctrl+O", lambda: c.open_session())
+        add("Ctrl+N", lambda: c.new_session())
         add("Ctrl+P", lambda: c.export_pdf())
         add("Ctrl+Alt+F", c.toggle_spotlight)
         add("Ctrl+Alt+M", c.toggle_highlight)
@@ -893,8 +901,20 @@ class Toolbar(QWidget):
 
     # ------------------------------------------------------------------ estado
 
+    def sync_title(self) -> None:
+        c = self.ctrl
+        name = (c.file_name() if c.session_path else "") or "Pizarra"
+        dirty = c.dirty
+        fm = self.title.fontMetrics()
+        room = self._title_width - fm.horizontalAdvance("⠿  ●") - 2
+        shown = html.escape(fm.elidedText(name, Qt.TextElideMode.ElideRight, room))
+        dot = " <span style='color:#ffb74d'>●</span>" if dirty else ""
+        self.title.setText(f"⠿ {shown}{dot}")
+        self.title.setToolTip(f"<p>{html.escape(c.file_state())}</p><p>Arrastra desde aquí para mover la barra</p>")
+
     def sync(self) -> None:
         c = self.ctrl
+        self.sync_title()
         spec = TOOL_SPECS[c.tool]
         widgets = (self.brush_combo, self.size_slider, self.opacity_slider, self.bg_combo, self.pattern_combo)
         for w in widgets:

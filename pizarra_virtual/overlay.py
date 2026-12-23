@@ -1370,6 +1370,15 @@ class Overlay(QWidget):
             self.update()
         self._state = None
 
+    def text_in_progress(self):
+        """Lo que quedaría en el historial si el texto que se está escribiendo terminara ahora (o None)."""
+        if self._text is None:
+            return None
+        item = dataclasses.replace(self._text)
+        if self._edit_uid is not None:
+            return TextEditItem(self._edit_uid, item) if item != self._edit_orig else None
+        return item if item.text.strip() else None
+
     def cover_at(self, pos: QPointF) -> CoverItem | None:
         """La zona tapada visible (la de más arriba) bajo un punto, o None."""
         for _idx, item, later in reversed(self.selectable_items()):

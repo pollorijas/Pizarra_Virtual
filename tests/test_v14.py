@@ -203,8 +203,8 @@ def test_transform_delete_duplicate_session_roundtrip(ctrl, tmp_path):
     ctrl.open_session(path)
     after = [(type(i).__name__, getattr(i, "uid", None)) for i in _visible(ctrl)]
     assert before == after
-    ctrl.undo()  # deshacer «eliminar» tras abrir la sesión
-    assert len(_visible(ctrl)) == len(before) + 1
+    # Lo eliminado no se guarda en el archivo: tras abrirlo no hay «eliminar» que deshacer
+    assert not any(isinstance(i, DeleteItem) for _k, i in ctrl.history)
 
 
 def test_resolve_moves_to_front_and_carries_erasers():

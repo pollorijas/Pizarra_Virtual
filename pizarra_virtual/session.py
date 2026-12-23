@@ -7,7 +7,7 @@ import json
 import math
 import os
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PySide6.QtCore import QMarginsF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter
@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPageLayout, QPageSize, QPainte
 from . import __version__, render
 from .items import (
     ClearItem, CoverItem, DeleteItem, DuplicateItem, GroupItem, ImageItem, NoteItem, ShapeItem, StampItem,
-    StrokeItem, TextEditItem, TextItem, TransformItem, resolve_items,
+    StrokeItem, TextEditItem, TextItem, TransformItem, is_eraser_item, resolve_items,
 )
 from .tools import BACKGROUNDS, FREEHAND_TOOLS, PATTERNS, SHAPE_TOOLS, STAMPS, BrushType, Tool
 
@@ -35,12 +35,55 @@ class Page:
     pattern: str = "none"
 
     def has_content(self) -> bool:
-        return any(not isinstance(item, ClearItem) for _, item in self.history)
+        """¿Se ve algo? (lo quitado con «Borrar todo» o eliminado no cuenta)"""
+        return any(not isinstance(item, ClearItem) and not is_eraser_item(item)
+                   for item in _visible(self.history))
 
     def items_for(self, key: str, exclude_uid: str | None = None) -> list:
         """Lo que se dibuja en la pantalla ``key`` (con las ediciones de texto aplicadas)."""
         return resolve_items([item for k, item in self.history if k is None or k == key], exclude_uid,
                              bounds=render.item_rect)
+
+
+def _visible(history) -> list:
+    """Elementos que quedan a la vista, de todas las pantallas."""
+    out = []
+    for key in {k for k, _ in history if k is not None} or {None}:
+        out.extend(resolve_items([item for k, item in history if k is None or k == key]))
+    return out
+
+
+def trimmed(history: list) -> list:
+    """Historial sin lo que ya no se ve: lo anterior a «Borrar todo» y los elementos eliminados.
+
+    Es lo que se guarda en el archivo: quien reciba la clase no debe encontrar lo que se borró, y el
+    archivo no crece sin fin. Lo que se ve queda igual. (La tinta quitada con la goma sigue estando,
+    tapada por ella: la goma es un trazo que se dibuja encima.)
+    """
+    start = max((i + 1 for i, (k, item) in enumerate(history) if k is None and isinstance(item, ClearItem)),
+                default=0)
+    history = history[start:]
+    needed = {getattr(item, "uid", None) for item in _visible(history)}
+    # Una copia necesita su original aunque este se haya eliminado después
+    for _, item in reversed(history):
+        if isinstance(item, DuplicateItem):
+            needed.update(u for u, new in zip(item.uids, item.new_uids) if new in needed)
+
+    def keep(item):
+        if isinstance(item, GroupItem):
+            items = [i for i in map(keep, item.items) if i is not None]
+            return replace(item, items=items) if items else None
+        if isinstance(item, DuplicateItem):
+            pairs = [(u, new) for u, new in zip(item.uids, item.new_uids) if new in needed]
+            return replace(item, uids=[u for u, _ in pairs], new_uids=[n for _, n in pairs]) if pairs else None
+        if isinstance(item, (TransformItem, DeleteItem)):
+            uids = [u for u in item.uids if u in needed]
+            return replace(item, uids=uids) if uids else None
+        if isinstance(item, ClearItem) or is_eraser_item(item) or getattr(item, "uid", None) in needed:
+            return item
+        return None
+
+    return [(k, kept) for k, kept in ((k, keep(item)) for k, item in history) if kept is not None]
 
 
 # ---------------------------------------------------------------------- serialización
@@ -183,16 +226,26 @@ def _item_from_dict(d: dict):
     raise ValueError(f"Tipo de elemento desconocido: {t!r}")
 
 
-def session_to_dict(pages: list[Page], screens: list[str]) -> dict:
-    return {
-        "app": "PizarraVirtual",
-        "format": FORMAT_VERSION,
-        "version": __version__,
-        "screens": screens,
-        "pages": [{"background": pg.background, "pattern": pg.pattern,
-                   "items": [{"screen": key, "item": item_to_dict(item)} for key, item in pg.history]}
-                  for pg in pages],
-    }
+def _dumps(obj) -> str:
+    try:
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        # Algún número no finito (NaN, infinito): al abrir se rechazaría la sesión entera, así que
+        # se quitan esos puntos (o se usa un valor neutro) para que el archivo siempre se pueda abrir.
+        return json.dumps(_only_finite(obj), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _session_json(pages: list[Page], screens: list[str], trim: bool):
+    """El archivo por trozos, elemento a elemento: no hay que tener el texto entero en memoria y,
+    al autoguardar en otro hilo, la pizarra sigue respondiendo entre uno y otro."""
+    head = _dumps({"app": "PizarraVirtual", "format": FORMAT_VERSION, "version": __version__, "screens": screens})
+    yield head[:-1] + ',"pages":['
+    for n, pg in enumerate(pages):
+        yield ("," if n else "") + _dumps({"background": pg.background, "pattern": pg.pattern})[:-1] + ',"items":['
+        for i, (key, item) in enumerate(trimmed(pg.history) if trim else pg.history):
+            yield ("," if i else "") + _dumps({"screen": key, "item": item_to_dict(item)})
+        yield "]}"
+    yield "]}"
 
 
 def session_from_dict(data: dict, current_screens: list[str]) -> list[Page]:
@@ -231,20 +284,16 @@ def session_from_dict(data: dict, current_screens: list[str]) -> list[Page]:
     return pages or [Page()]
 
 
-def save_session(path: str, pages: list[Page], screens: list[str]) -> str:
+def save_session(path: str, pages: list[Page], screens: list[str], trim: bool = True) -> str:
+    """Guarda la sesión. ``trim=False`` conserva también lo borrado (para poder deshacer): solo
+    para las copias de seguridad."""
     if not path.lower().endswith(FILE_EXTENSION):
         path += FILE_EXTENSION
-    data = session_to_dict(pages, screens)
-    try:
-        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    except ValueError:
-        # Algún número no finito (NaN, infinito): al abrir se rechazaría la sesión entera, así que
-        # se quitan esos puntos (o se usa un valor neutro) para que el archivo siempre se pueda abrir.
-        text = json.dumps(_only_finite(data), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     tmp = path + ".tmp"
     try:
-        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as f:
-            f.write(text.encode("utf-8"))
+        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6) as f:
+            for chunk in _session_json(pages, screens, trim):
+                f.write(chunk.encode("utf-8"))
             f.close()
             raw.flush()
             os.fsync(raw.fileno())  # en disco antes de reemplazar (también si se corta la luz)

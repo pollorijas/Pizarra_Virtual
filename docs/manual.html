@@ -48,6 +48,8 @@ láser y zoom</li>
 notificación, junto al reloj. La pizarra arranca en modo <b>Dibujando</b>: ya puedes dibujar.</li>
 <li>Para salir, pulsa el botón de apagado de la barra, pulsa <b>Alt+F4</b> o elige <i>Salir</i> en el menú del icono del
 área de notificación. Si hay cambios sin guardar, el programa pregunta si quieres guardarlos.</li>
+<li>Si la última vez el equipo se apagó de golpe, al abrir el programa pregunta si quieres
+<b>recuperar</b> el trabajo que quedó sin guardar.</li>
 </ol>
 <p>Requisitos: Windows 10 (versión 1809 o posterior) o Windows 11, de 64 bits. Funciona con ratón,
 pantalla táctil, pizarra digital interactiva y tabletas o lápices con presión (Wacom, Surface Pen,
@@ -450,6 +452,8 @@ mayoría de los presentadores inalámbricos o «clickers»).</li>
 <p>El botón del documento (o los atajos) abre el menú de sesión:</p>
 <table border="1" cellpadding="5" cellspacing="0" width="100%">
 <tr bgcolor="#e8eef7"><th width="34%">Opción</th><th width="18%">Atajo</th><th>Qué hace</th></tr>
+<tr><td>Nueva sesión</td><td>Ctrl+N</td><td>Empieza una clase con una sola página en blanco.
+Antes pregunta si quieres guardar la actual.</td></tr>
 <tr><td>Guardar sesión</td><td>Ctrl+S</td><td>Guarda todas las páginas en un archivo
 <b>.pizarra</b> (por defecto en <i>Documentos\Pizarra Virtual</i>). Así puedes preparar la clase en
 casa y abrirla en el aula.</td></tr>
@@ -459,8 +463,18 @@ con otros monitores, los dibujos se colocan en la pantalla principal.</td></tr>
 <tr><td>Exportar a PDF…</td><td>Ctrl+P</td><td>Crea un PDF con una página por cada página de la
 pizarra, para entregar los apuntes a los alumnos. Con fondo transparente se usa papel blanco.</td></tr>
 </table>
-<p>Al salir o abrir otra sesión con cambios sin guardar, el programa pregunta si quieres
-guardarlos.</p>
+<p><b>¿Está guardada?</b> La cabecera de la barra muestra el nombre de la clase, y un
+<b>punto naranja</b> si hay cambios sin guardar. El nombre completo sale al principio de este menú.
+Al salir, abrir otra sesión o empezar una nueva con cambios sin guardar, el programa pregunta si
+quieres guardarlos.</p>
+<p><b>Autoguardado</b>: cada medio minuto se guarda una copia de seguridad de los cambios, aparte de tu
+archivo. Si el equipo se cuelga o se apaga de golpe, al volver a abrir el programa elige
+<b>Recuperar</b> y después guarda la clase con Ctrl+S. Con <b>Ahora no</b>, la copia queda en
+<i>Documentos\Pizarra Virtual</i> con un nombre que empieza por «Recuperada».</p>
+<p><b>Lo borrado no se guarda</b>: lo que quitaste con <i>Borrar todo</i> o eliminaste con
+<i>Seleccionar</i> no va dentro del archivo, así que puedes compartirlo. Se puede deshacer mientras la
+clase está abierta, pero no después de cerrarla y volver a abrirla. Lo quitado con la <b>goma</b> no se
+ve, pero sus trazos sí siguen dentro del archivo. Para compartir sin nada de eso, exporta a PDF.</p>
 
 <!-- ================================================================== -->
 <h2>11. Capturas de pantalla y recortar zona</h2>
@@ -577,7 +591,7 @@ selección</td></tr>
 <tr><td>AvPág / RePág · N</td><td>Página siguiente / anterior · Página nueva</td></tr>
 <tr><td>Ctrl+Z · Ctrl+Y</td><td>Deshacer · Rehacer</td></tr>
 <tr><td>Supr</td><td>Borrar la página (o lo seleccionado)</td></tr>
-<tr><td>Ctrl+S · Ctrl+Shift+S · Ctrl+O · Ctrl+P</td><td>Guardar · Guardar como · Abrir · Exportar
+<tr><td>Ctrl+S · Ctrl+Shift+S · Ctrl+O · Ctrl+N · Ctrl+P</td><td>Guardar · Guardar como · Abrir · Nueva sesión · Exportar
 a PDF</td></tr>
 <tr><td>F1</td><td>Ayuda rápida con los atajos</td></tr>
 </table>

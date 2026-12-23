@@ -12,8 +12,9 @@ log = logging.getLogger("pizarra_virtual")
 
 
 def _log_dir() -> str:
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".cache")
-    path = os.path.join(base, "PizarraVirtual")
+    from .winutil import app_data_dir
+
+    path = app_data_dir()
     os.makedirs(path, exist_ok=True)
     return path
 

@@ -106,6 +106,12 @@ def has_touch_screen() -> bool:
         return False
 
 
+def app_data_dir() -> str:
+    """Carpeta de datos del programa (registro y autoguardado)."""
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "PizarraVirtual")
+
+
 def open_file(path: str) -> None:
     if IS_WINDOWS:
         os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
