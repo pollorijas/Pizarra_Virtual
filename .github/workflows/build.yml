@@ -71,26 +71,30 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Pruebas (pantalla virtual)
+        timeout-minutes: 10  # (una prueba colgada no ocupa la máquina hasta el límite del trabajo)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+        run: python -m pytest -q -o faulthandler_timeout=120
 
       - name: Pruebas con ventanas reales de Windows (100 %)
+        timeout-minutes: 10  # (una prueba colgada no ocupa la máquina hasta el límite del trabajo)
         env:
           QT_QPA_PLATFORM: windows
-        run: python -m pytest -q -rs
+        run: python -m pytest -q -o faulthandler_timeout=120 -rs
 
       - name: Pruebas con ventanas reales de Windows (escalado 150 %)
+        timeout-minutes: 10  # (una prueba colgada no ocupa la máquina hasta el límite del trabajo)
         env:
           QT_QPA_PLATFORM: windows
           QT_SCALE_FACTOR: "1.5"
-        run: python -m pytest -q -rs
+        run: python -m pytest -q -o faulthandler_timeout=120 -rs
 
       - name: Pruebas con toques reales de Windows (pantalla táctil virtual)
+        timeout-minutes: 10  # (una prueba colgada no ocupa la máquina hasta el límite del trabajo)
         env:
           QT_QPA_PLATFORM: windows
           PIZARRA_TOUCH: "1"
-        run: python -m pytest -q -rs tests/test_windows_native.py -k touch
+        run: python -m pytest -q -o faulthandler_timeout=120 -rs tests/test_windows_native.py -k touch
 
       - name: Subir capturas de las pruebas
         if: always()

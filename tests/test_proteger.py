@@ -25,6 +25,15 @@ def docs(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def no_modal_errors(monkeypatch):
+    """Un cuadro de error esperaría un clic para siempre: aquí es un fallo de la prueba."""
+    def fail(_self, title, text):
+        raise AssertionError(f"{title}: {text}")
+
+    monkeypatch.setattr(app_mod.Controller, "_error", fail)
+
+
 def _stroke(x=100, y=100, tool=Tool.BRUSH):
     return StrokeItem(tool, (0, 0, 0, 255), 6.0, points=[(x, y, 6.0), (x + 50, y, 6.0)])
 
@@ -228,10 +237,10 @@ def test_toolbar_shows_the_file_and_pending_changes(ctrl, docs):
 def test_a_long_or_odd_name_does_not_widen_the_toolbar(ctrl, docs):
     width = ctrl.toolbar.width()
     _draw(ctrl)
-    ctrl.save_session(str(docs / "Un nombre <b>muy & largo para la barra de herramientas"))
+    assert ctrl.save_session(str(docs / "A & un nombre muy largo para la barra de herramientas"))
     ctrl.toolbar.refit()
     assert ctrl.toolbar.width() == width
-    assert "<b>" not in ctrl.toolbar.title.text()
+    assert "A &amp; " in ctrl.toolbar.title.text() and "herramientas" in ctrl.toolbar.title.toolTip()
 
 
 def test_new_session_asks_and_starts_blank(ctrl, docs, monkeypatch):
