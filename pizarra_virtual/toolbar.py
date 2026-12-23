@@ -397,8 +397,10 @@ class Toolbar(QWidget):
         hl.addWidget(self.quit_btn)
         lay.addWidget(header)
         title.ensurePolished()
-        self._title_width = title.fontMetrics().horizontalAdvance("⠿ Pizarra ●") + 2
-        title.setMinimumWidth(self._title_width)
+        # (por partes: con escalado de Windows, los redondeos de la suma recortaban «Pizarra»)
+        fm = title.fontMetrics()
+        self._name_width = fm.horizontalAdvance("Pizarra") + 2
+        title.setMinimumWidth(fm.horizontalAdvance("⠿ ") + self._name_width + fm.horizontalAdvance(" ●") + 2)
         self.sync_title()
 
         # Cuerpo. Barra avanzada: dos bloques que en pantallas bajas (p. ej. 1366x768 al 150 %) se
@@ -905,9 +907,7 @@ class Toolbar(QWidget):
         c = self.ctrl
         name = (c.file_name() if c.session_path else "") or "Pizarra"
         dirty = c.dirty
-        fm = self.title.fontMetrics()
-        room = self._title_width - fm.horizontalAdvance("⠿  ●") - 2
-        shown = html.escape(fm.elidedText(name, Qt.TextElideMode.ElideRight, room))
+        shown = html.escape(self.title.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self._name_width))
         dot = " <span style='color:#ffb74d'>●</span>" if dirty else ""
         self.title.setText(f"⠿ {shown}{dot}")
         self.title.setToolTip(f"<p>{html.escape(c.file_state())}</p><p>Arrastra desde aquí para mover la barra</p>")
