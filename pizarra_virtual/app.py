@@ -136,6 +136,7 @@ class Controller(QObject):
         self.toolbar_scale: float | None = None  # tamaño reducido de la barra en pantallas muy bajas
         self.toolbar_fitted_height = 0
         self._rebuilding = self._refit = False
+        self._touch_hint = False  # recién activado el modo táctil: avisar si los botones no caben grandes
         self._zoom_restore: dict | None = None  # modo que había al empezar el zoom (vuelve al salir)
         self.spotlight = False
         self.highlight = False
@@ -986,6 +987,7 @@ class Controller(QObject):
         if on == self.touch_mode:
             return
         self.touch_mode = on
+        self._touch_hint = on
         self.toolbar_scale = None
         self._touch_chosen = True
         self.settings.setValue("touch_mode", "true" if on else "false")
@@ -1058,6 +1060,10 @@ class Controller(QObject):
             self.toolbar.show()
             self._raise_toolbar(activate=self.drawing)
         self._changed()
+        hint, self._touch_hint = self._touch_hint, False
+        if hint and not self.basic_toolbar and self.toolbar.k < self.touch_scale * 0.85:
+            self.notify("Modo táctil", "En esta pantalla la barra avanzada no cabe con botones grandes.\n"
+                                       "Con la barra básica (botón de los deslizadores) sí caben.")
 
     def _replace_toolbar(self) -> None:
         """Cambia la barra por otra nueva (oculta) con los ajustes actuales, en el mismo sitio."""

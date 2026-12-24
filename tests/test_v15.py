@@ -3,7 +3,7 @@ mostrar teclas pulsadas y modo táctil."""
 import math
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QKeyEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -565,9 +565,12 @@ def test_pinch_zooms_while_zoom_is_active(ctrl, touch):
 # ====================================================================== modo táctil (botones grandes)
 
 
-def test_touch_mode_enlarges_toolbar_and_is_remembered(ctrl, qapp):
+def test_touch_mode_enlarges_toolbar_and_is_remembered(ctrl, qapp, monkeypatch):
     from pizarra_virtual.toolbar import BTN
 
+    # Con sitio de sobra (en una pantalla baja la barra avanzada reduce los botones para caber)
+    screen = ctrl.toolbar._current_screen()
+    monkeypatch.setattr(type(screen), "availableGeometry", lambda self: QRect(0, 0, 1280, 1000))
     assert not ctrl.touch_mode
     small = ctrl.toolbar.select_btn.width()
     assert small == BTN

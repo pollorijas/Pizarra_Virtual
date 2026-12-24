@@ -24,7 +24,8 @@ detiene si falta.
 
 ### Corregido
 - La barra **cabe siempre** en pantallas bajas (p. ej. modo táctil en 1366×768 al 150 %): la básica
-  también se divide en dos columnas y, si hace falta, los botones se reducen lo justo.
+  también se divide en dos columnas y, si hace falta, los botones se reducen lo justo. Si al activar
+  el modo táctil no caben grandes en la barra avanzada, se avisa de que en la básica sí.
 - Al volver a mostrar la pizarra, o al salir del zoom, se recupera el modo que había (antes se pasaba
   siempre a «Ratón libre» o a «Dibujando»).
 

@@ -73,6 +73,20 @@ def test_toolbar_is_not_replaced_while_it_has_a_dialog_open(ctrl, monkeypatch):
     assert ctrl.toolbar is not old and ctrl.toolbar.height() <= 464
 
 
+@pytest.mark.parametrize("basic, height, warned", [(False, 464, True), (True, 464, False), (False, 1000, False)])
+def test_touch_mode_warns_if_big_buttons_do_not_fit(ctrl, monkeypatch, basic, height, warned):
+    _setup(ctrl, basic, False)
+    _room(ctrl, monkeypatch, height)
+    seen = []
+    monkeypatch.setattr(ctrl, "notify", lambda title, *a, **k: seen.append(title))
+    ctrl.set_touch_mode(True)
+    QTest.qWait(80)
+    assert (seen == ["Modo táctil"]) is warned
+    ctrl.toolbar.update_orientation()
+    QTest.qWait(50)
+    assert len(seen) == int(warned)  # (solo al activarlo)
+
+
 # ---------------------------------------------------------------------- barra básica
 
 
