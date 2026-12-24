@@ -3,7 +3,7 @@ import pytest
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox
 
 from pizarra_virtual import app as app_mod
 from pizarra_virtual.tools import (
@@ -19,6 +19,7 @@ def _room(ctrl, monkeypatch, height):
                         lambda self: QRect(real.left(), real.top(), real.width(), height))
     ctrl.toolbar.update_orientation()
     QTest.qWait(80)
+    assert not ctrl._rebuild_pending or ctrl.toolbar.findChildren(QDialog)  # de una sola vez
 
 
 def _setup(ctrl, basic, touch):

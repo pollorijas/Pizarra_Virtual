@@ -135,6 +135,7 @@ class Controller(QObject):
         self._resume_drawing = True  # modo que había al ocultar la pizarra (vuelve al mostrarla)
         self.toolbar_scale: float | None = None  # tamaño reducido de la barra en pantallas muy bajas
         self.toolbar_fitted_height = 0
+        self._rebuilding = self._refit = False
         self._zoom_restore: dict | None = None  # modo que había al empezar el zoom (vuelve al salir)
         self.spotlight = False
         self.highlight = False
@@ -1018,7 +1019,10 @@ class Controller(QObject):
         """La barra pide otro tamaño de botones para caber en una pantalla de ``height`` px útiles."""
         self.toolbar_scale = scale
         self.toolbar_fitted_height = height
-        self._schedule_toolbar_rebuild()
+        if self._rebuilding:
+            self._refit = True  # (_rebuild_toolbar la vuelve a hacer antes de mostrarla)
+        else:
+            self._schedule_toolbar_rebuild()
 
     def _schedule_toolbar_rebuild(self) -> None:
         """Reconstruye la barra después de terminar el clic que lo pidió (una sola vez aunque se
@@ -1038,8 +1042,26 @@ class Controller(QObject):
             self._rebuild_pending = True
             QTimer.singleShot(150, self._rebuild_toolbar)
             return
+        visible = self.toolbar.isVisible()
+        self._rebuilding = True
+        try:
+            # Se rehace hasta que quepa sin mostrarla entre medias (no parpadea). Las letras no se
+            # reducen igual que los botones, así que suelen hacer falta dos o tres intentos.
+            for _ in range(6):
+                self._refit = False
+                self._replace_toolbar()
+                if not self._refit:
+                    break
+        finally:
+            self._rebuilding = False
+        if visible:
+            self.toolbar.show()
+            self._raise_toolbar(activate=self.drawing)
+        self._changed()
+
+    def _replace_toolbar(self) -> None:
+        """Cambia la barra por otra nueva (oculta) con los ajustes actuales, en el mismo sitio."""
         old = self.toolbar
-        visible = old.isVisible()
         pos, user_pos = old.pos(), old._user_pos
         old.save_position()
         old.dispose()  # sus atajos dejan de responder ya, no cuando se destruya
@@ -1050,10 +1072,6 @@ class Controller(QObject):
         self.state_changed.connect(self.toolbar.sync)
         self.toolbar.restore_position()  # (estado plegado)
         self.toolbar.adopt_position(pos, user_pos)
-        if visible:
-            self.toolbar.show()
-            self._raise_toolbar(activate=self.drawing)
-        self._changed()
 
     def toggle_show_keys(self) -> None:
         """Mostrar en pantalla los atajos y teclas especiales que se pulsan (Ctrl + C, Alt + Tab…)."""
