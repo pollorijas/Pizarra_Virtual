@@ -152,6 +152,48 @@ PALETTE = [
     "#00acc1", "#1e88e5", "#8e24aa", "#d81b60",
 ]
 DEFAULT_COLOR = "#e53935"
+COLOR_NAMES = ("Negro", "Blanco", "Gris", "Marrón", "Rojo", "Naranja", "Amarillo", "Verde", "Celeste", "Azul",
+               "Morado", "Rosado")
+# Los mismos 12 lugares con otro tono donde los normales casi no se ven: más claros sobre fondos
+# oscuros (el negro o el marrón sobre la pizarra verde) y más oscuros sobre el papel blanco.
+# El amarillo no cambia: sobre blanco sirve para destacar, no para escribir.
+PALETTE_DARK = [
+    "#fff3c4", "#fefefe", "#c3c9cc", "#d7a98c",
+    "#ff8a80", "#ffb74d", "#fff176", "#81c784",
+    "#4dd0e1", "#90caf9", "#ce93d8", "#f48fb1",
+]
+PALETTE_PAPER = [
+    "#010101", "#455a64", "#757575", "#5d4037",
+    "#d32f2f", "#e65100", "#ffea00", "#2e7d32",
+    "#00838f", "#1565c0", "#7b1fa2", "#c2185b",
+]
+_PALETTES = {"dim": PALETTE_DARK, "chalk": PALETTE_DARK, "white": PALETTE_PAPER}
+_RENAMED = {PALETTE_DARK[0]: "Crema", PALETTE_PAPER[1]: "Gris azulado"}
+
+
+def palette_for(background: str) -> list[str]:
+    """Los 12 colores rápidos con el tono que se lee sobre ese fondo."""
+    return _PALETTES.get(background, PALETTE)
+
+
+def _color_slot(name: str) -> int | None:
+    for palette in (PALETTE, PALETTE_DARK, PALETTE_PAPER):
+        if name in palette:
+            return palette.index(name)
+    return None
+
+
+def adapt_color(name: str, background: str) -> str:
+    """El mismo color rápido con el tono de ese fondo (un color personalizado no cambia)."""
+    slot = _color_slot(name)
+    return name if slot is None else palette_for(background)[slot]
+
+
+def color_name(name: str) -> str:
+    """«Rojo» en vez de «#E53935»; de un color personalizado, su código."""
+    slot = _color_slot(name)
+    return name.upper() if slot is None else _RENAMED.get(name, COLOR_NAMES[slot])
+
 
 # Fondos disponibles: clave -> etiqueta
 BACKGROUNDS = {

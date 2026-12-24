@@ -38,7 +38,7 @@ el **Manual de usuario** en PDF.
 
 | Herramienta | Descripción |
 |---|---|
-| **Lienzo sobre el escritorio** | Ventana transparente, siempre visible y sin bordes que cubre cada monitor. Se activa y desactiva con **Ctrl+Alt+D** o con el botón **Dibujando / Ratón libre** de la barra. En «Ratón libre» los dibujos siguen visibles pero los clics llegan a las ventanas de debajo. **Ctrl+Alt+H** oculta o muestra la pizarra. |
+| **Lienzo sobre el escritorio** | Ventana transparente, siempre visible y sin bordes que cubre cada monitor. Se activa y desactiva con **Ctrl+Alt+D** o con los botones **Dibujar** y **Ratón** de la barra. En «Ratón libre» los dibujos siguen visibles pero los clics llegan a las ventanas de debajo. **Ctrl+Alt+H** (o **Ocultar**) oculta la pizarra y la devuelve al modo en que estaba. |
 | **Pincel** | Tamaño ajustable (1–150 px) y cuatro tipos: **Duro** (borde nítido), **Suave** (bordes difuminados), **Aerógrafo** (spray) y **Caligráfico** (punta plana inclinada). |
 | **Lápiz** | Trazo fino (1–8 px) con tamaño ajustable. |
 | **Pluma** | Trazo preciso que imita una pluma estilográfica: curva suave con bordes limpios, **estabilizador** que elimina el temblor del ratón, **entrada y salida afinadas** y final exacto donde se suelta. Con una **tableta o lápiz con sensor de presión** (Wacom, Surface Pen, Windows Ink…) usa la presión real; **sin tableta, la presión se simula con la velocidad del trazo** (despacio = trazo pleno, rápido = más fino, con cambios graduales). El grosor también varía ligeramente con la dirección, como un plumín inclinado. |
@@ -53,7 +53,7 @@ el **Manual de usuario** en PDF.
 | **Pegar** | **Ctrl+V** o botón: pega una imagen (o archivo de imagen) centrada en el cursor, lista para moverla o agrandarla; un texto copiado se pega como texto. Se guarda en la sesión y sale en el PDF. |
 | **Notas adhesivas** | Tecla **O** o botón de la nota: un clic pega una nota de papel de color (amarilla, rosada, celeste, verde, naranja o blanca) donde se escribe como con Texto; crece con lo escrito. Clic sobre ella para editarla; se mueve, se duplica y se guarda en la sesión y el PDF. |
 | **Regla, transportador y compás** | Teclas **I**, **Y** y **Mayús+C** o el botón de la regla. Se mueven arrastrándolos y giran con su botón azul o la rueda. Un trazo que empieza junto a la **regla** sale recto; el **transportador** mide ángulos con su aguja y guía arcos y rectas; el **compás** se abre con la pata del lápiz (radio en cm) y dibuja arcos o circunferencias al girar la punta. No forman parte del dibujo. |
-| **Barra básica / avanzada** | La **básica** muestra solo lo más usado (herramientas principales, nota, colores, grosor, deshacer) y lo demás en su menú **Más** (⋯); ocupa la mitad y cabe en notebooks de 1366×768. La **avanzada** lo muestra todo. Se cambia con un botón y se recuerda; la primera vez se elige según el alto de la pantalla. **Ocultar / Mostrar** está arriba de todo en las dos. |
+| **Barra básica / avanzada** | La **básica** muestra solo lo más usado (herramientas principales y sus opciones, nota, colores, grosor, páginas, deshacer) y lo demás en su menú **Más** (⋯); ocupa la mitad y cabe en notebooks de 1366×768. La **avanzada** lo muestra todo. Se cambia con un botón y se recuerda; la primera vez se elige según el alto de la pantalla. **Dibujar**, **Ratón** y **Ocultar** están arriba de todo en las dos. |
 | **Recortar zona** | Tecla **X**, **Ctrl+Alt+R** o el menú de la cámara: la pantalla se congela y se arrastra un rectángulo. Se guarda solo esa parte (con o sin lo dibujado) y se copia al portapapeles, o se **pega en la pizarra** como imagen en el mismo lugar. |
 | **Temporizador** | Botón con menú: cuenta regresiva (1 a 30 min u otro tiempo) o cronómetro, en una ventanita siempre encima con pausa, ±1 minuto y aviso «¡Tiempo!» en rojo al terminar. |
 | **Color y grosor** | Botón de color con selector completo + paleta de 12 colores; deslizadores de **grosor** y **opacidad** (cada herramienta recuerda su propio tamaño y opacidad). También con la **rueda del ratón** sobre la pizarra. |
@@ -382,7 +382,7 @@ identificador de aplicación para la barra de tareas y un refuerzo del estilo *c
 - **Conexión y desconexión de monitores** en caliente: se crean o eliminan las superposiciones
   automáticamente.
 - **Barra adaptable**: si la barra no cabe a lo alto de la pantalla (por ejemplo, un portátil de
-  1366×768 con escalado al 125–150 %), se coloca automáticamente en **dos columnas**; al llevarla a
+  1366×768 con escalado al 125–150 %), se coloca automáticamente en **dos columnas** y, si ni así cabe, reduce sus botones; al llevarla a
   otro monitor se vuelve a calcular. Su cabecera nunca queda fuera de la pantalla.
 - El factor de escala no se redondea (`PassThrough`), para que 125 %, 150 % o 175 % coincidan píxel a
   píxel con la pantalla.

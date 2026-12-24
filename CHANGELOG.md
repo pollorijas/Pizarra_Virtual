@@ -9,6 +9,25 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
+## [Sin publicar]
+
+### Añadido
+- Barra básica: botón con las **opciones de la herramienta** (tipo de pincel, formas perfectas,
+  relleno, negrita y opacidad) y **página actual y total** entre las flechas, con su menú.
+
+### Cambiado
+- **Dibujar | Ratón | Ocultar**: tres botones, con el estado actual resaltado, en lugar de dos cuyo
+  texto cambiaba.
+- Los **colores rápidos se adaptan al fondo**: más claros en la pizarra verde y el escritorio
+  oscurecido, más oscuros en la blanca. El color elegido cambia con ellos; lo ya dibujado, no. El botón
+  del color muestra su nombre en vez de un código.
+
+### Corregido
+- La barra **cabe siempre** en pantallas bajas (p. ej. modo táctil en 1366×768 al 150 %): la básica
+  también se divide en dos columnas y, si hace falta, los botones se reducen lo justo.
+- Al volver a mostrar la pizarra, o al salir del zoom, se recupera el modo que había (antes se pasaba
+  siempre a «Ratón libre» o a «Dibujando»).
+
 ## [1.6.0] - 2026-12-23
 
 ### Añadido

@@ -21,18 +21,23 @@ def test_hide_button_is_on_top_and_toggles(ctrl, qapp):
     tb = ctrl.toolbar
     tb.set_two_columns(False)
     tb.refit()
-    hide, mode = tb.hide_btn, tb.mode_btn
+    draw, mouse, hide = tb.draw_btn, tb.mouse_btn, tb.hide_btn
     y = lambda w: w.mapTo(tb, w.rect().topLeft()).y()  # noqa: E731
-    assert y(hide) < y(mode) < y(tb.tool_buttons[Tool.BRUSH])
-    assert hide.text() == "Ocultar" and not hide.isChecked()
+    lit = lambda: [b.text() for b in (draw, mouse, hide) if b.isChecked()]  # noqa: E731
+    for two in (False, True):
+        tb.set_two_columns(two)
+        tb.refit()
+        assert y(draw) == y(mouse) == y(hide) < y(tb.tool_buttons[Tool.BRUSH])
+    assert lit() == ["Dibujar"]
+    draw.click()  # pulsar el activo no lo apaga
+    assert lit() == ["Dibujar"] and ctrl.drawing
     hide.click()
-    assert not ctrl.visible and hide.text() == "Mostrar" and hide.isChecked()
+    assert not ctrl.visible and lit() == ["Ocultar"]
+    hide.click()  # vuelve a como estaba
+    assert ctrl.visible and lit() == ["Dibujar"]
     hide.click()
-    assert ctrl.visible and hide.text() == "Ocultar" and not hide.isChecked()
-    # En dos columnas, «Ocultar» y «Dibujando» van lado a lado, también arriba de todo
-    tb.set_two_columns(True)
-    tb.refit()
-    assert y(hide) == y(mode) and hide.mapTo(tb, hide.rect().topLeft()).x() < mode.mapTo(tb, mode.rect().topLeft()).x()
+    mouse.click()
+    assert ctrl.visible and not ctrl.drawing and lit() == ["Ratón"]
 
 
 def test_basic_toolbar_shows_only_common_tools(ctrl, qapp):
@@ -42,11 +47,11 @@ def test_basic_toolbar_shows_only_common_tools(ctrl, qapp):
     tb = _basic(ctrl)
     for tool in BASIC_TOOLS:
         assert _shown(tb, tb.tool_buttons[tool]), tool
-    for w in (tb.hide_btn, tb.mode_btn, tb.note_btn, tb.more_btn, tb.color_btn, tb.swatches, tb.size_slider,
+    for w in (tb.hide_btn, tb.draw_btn, tb.mouse_btn, tb.opts_btn, tb.page_btn, tb.prev_btn, tb.note_btn, tb.more_btn, tb.color_btn, tb.swatches, tb.size_slider,
               tb.undo_btn, tb.redo_btn, tb.clear_btn, tb.layout_btn):
         assert _shown(tb, w)
     for w in (tb.tool_buttons[Tool.LINE], tb.select_btn, tb.bg_combo, tb.pattern_combo, tb.spot_btn,
-              tb.opacity_slider, tb.brush_combo, tb.prev_btn, tb.capture_btn):
+              tb.opacity_slider, tb.brush_combo, tb.add_page_btn, tb.capture_btn):
         assert not _shown(tb, w)
     ctrl.set_tool(Tool.BRUSH)
     tb.set_two_columns(False)

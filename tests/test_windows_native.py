@@ -420,14 +420,14 @@ def test_native_mouse_mode_with_cartesian_sheet_can_return(ctrl, qapp):
         _real_mouse(qapp, [(c.x(), c.y()), (c.x(), c.y())], dpr)
 
     for cycle in range(2):
-        click(tb.mode_btn)  # → «Ratón libre»
+        click(tb.mouse_btn)  # → «Ratón libre»
         _settle(qapp, 400)
         assert not ctrl.drawing, cycle
         free = region(f"cartesiano_raton_libre_{cycle}.png")
         changed = sum(a != b for a, b in zip(free, sheet))
         assert changed > 0.5 * len(sheet), (cycle, changed, free[:3])  # se ve el escritorio, no la hoja
-        assert top_window_at(tb.mode_btn) == int(tb.winId()), cycle  # la barra está encima de la hoja
-        click(tb.mode_btn)  # → «Dibujando»: se puede volver
+        assert top_window_at(tb.draw_btn) == int(tb.winId()), cycle  # la barra está encima de la hoja
+        click(tb.draw_btn)  # → «Dibujando»: se puede volver
         _settle(qapp, 400)
         assert ctrl.drawing, cycle
         assert region(f"cartesiano_vuelta_{cycle}.png") == sheet, cycle  # la hoja vuelve igual

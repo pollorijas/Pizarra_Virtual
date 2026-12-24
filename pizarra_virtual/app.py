@@ -33,7 +33,7 @@ from .session import Page
 from .toolbar import Toolbar
 from .tools import (
     BACKGROUNDS, BRUSH_LABELS, CURTAIN_SIDES, DEFAULT_COLOR, EXTRA_SHAPES, NOTE_COLORS, PATTERNS, POLYGON_SIDES,
-    STAMPS, TOOL_SPECS, BrushType, Tool,
+    STAMPS, TOOL_SPECS, BrushType, Tool, adapt_color,
 )
 
 log = logging.getLogger(__name__)
@@ -132,6 +132,10 @@ class Controller(QObject):
         # Estado de la aplicación
         self.drawing = True
         self.visible = True
+        self._resume_drawing = True  # modo que había al ocultar la pizarra (vuelve al mostrarla)
+        self.toolbar_scale: float | None = None  # tamaño reducido de la barra en pantallas muy bajas
+        self.toolbar_fitted_height = 0
+        self._zoom_restore: dict | None = None  # modo que había al empezar el zoom (vuelve al salir)
         self.spotlight = False
         self.highlight = False
         self.text_editor: Overlay | None = None
@@ -715,7 +719,13 @@ class Controller(QObject):
         if key in BACKGROUNDS and key != self.page.background:
             self.page.background = key
             self.dirty = True
+            self._adapt_color()
             self._changed(repaint=True)
+
+    def _adapt_color(self) -> None:
+        """Pasa el color rápido elegido al tono que se lee sobre el fondo de esta página. Solo para
+        lo que se dibuje desde ahora: lo ya dibujado no cambia."""
+        self.color = QColor(adapt_color(self.color.name(), self.background))
 
     def set_pattern(self, key: str) -> None:
         if key in PATTERNS and key != self.page.pattern:
@@ -765,6 +775,8 @@ class Controller(QObject):
             self.abort_crop()
         if on and not self.visible:
             self._set_visible(True)
+        if not on:
+            self._zoom_restore = None  # (se eligió el modo: al salir del zoom no hay nada que restaurar)
         self.drawing = on
         for ov in self.overlays.values():
             ov.apply_input_mode()
@@ -808,13 +820,33 @@ class Controller(QObject):
         if self.crop_active:
             self.abort_crop()
         if self.visible:
-            for ov in self.overlays.values():
-                ov.end_zoom()
-            self._set_visible(False)
-            self.drawing = False
+            before, self._zoom_restore = self._zoom_restore, None
+            self._hide_board(before["drawing"] if before is not None else self.drawing)
         else:
             self._set_visible(True)
+            self.set_drawing(self._resume_drawing)
+
+    def use_mouse(self) -> None:
+        """«Ratón libre», mostrando la pizarra si estaba oculta."""
+        if not self.visible:
+            self._set_visible(True)
+        self.set_drawing(False)
+
+    def _hide_board(self, resume_drawing: bool) -> None:
+        """Oculta la pizarra; al mostrarla vuelve a «Dibujando» o a «Ratón libre»."""
+        for ov in self.overlays.values():
+            ov.end_zoom()
+        self._set_visible(False)
+        self.drawing = False
+        self._resume_drawing = resume_drawing
         self._changed()
+
+    def _restore_mode(self, state: dict) -> None:
+        """Vuelve al modo que había antes de un recorte o de un zoom."""
+        if not state["visible"]:
+            self._hide_board(self._resume_drawing)
+        elif not state["drawing"]:
+            self.set_drawing(False)
 
     def escape(self) -> None:
         """Esc: cancela el recorte, sale del zoom o quita la selección; si no, pasa a «Ratón libre»."""
@@ -953,6 +985,7 @@ class Controller(QObject):
         if on == self.touch_mode:
             return
         self.touch_mode = on
+        self.toolbar_scale = None
         self._touch_chosen = True
         self.settings.setValue("touch_mode", "true" if on else "false")
         self._schedule_toolbar_rebuild()
@@ -972,6 +1005,7 @@ class Controller(QObject):
         if on == self.basic_toolbar:
             return
         self.basic_toolbar = on
+        self.toolbar_scale = None
         self._basic_chosen = True
         self.settings.setValue("basic_toolbar", "true" if on else "false")
         self._schedule_toolbar_rebuild()
@@ -979,6 +1013,12 @@ class Controller(QObject):
 
     def toggle_basic_toolbar(self) -> None:
         self.set_basic_toolbar(not self.basic_toolbar)
+
+    def fit_toolbar(self, scale: float, height: int) -> None:
+        """La barra pide otro tamaño de botones para caber en una pantalla de ``height`` px útiles."""
+        self.toolbar_scale = scale
+        self.toolbar_fitted_height = height
+        self._schedule_toolbar_rebuild()
 
     def _schedule_toolbar_rebuild(self) -> None:
         """Reconstruye la barra después de terminar el clic que lo pidió (una sola vez aunque se
@@ -990,6 +1030,13 @@ class Controller(QObject):
     def _rebuild_toolbar(self) -> None:
         self._rebuild_pending = False
         if self._shutting_down:
+            return
+        if (QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton
+                or any(d.isVisible() for d in self.toolbar.findChildren(QDialog))):
+            # Se está arrastrando la barra (cambiarla cortaría el arrastre) o tiene un cuadro abierto
+            # (p. ej. la pregunta de recuperación), que desaparecería con ella
+            self._rebuild_pending = True
+            QTimer.singleShot(150, self._rebuild_toolbar)
             return
         old = self.toolbar
         visible = old.isVisible()
@@ -1145,9 +1192,11 @@ class Controller(QObject):
             shot = capture.grab_screen(screen)
             if shot.isNull():
                 raise OSError("No se pudo capturar la pantalla")
+            before = {"visible": self.visible, "drawing": self.drawing}
             self.visible = True
             self.drawing = True
             ov.start_zoom(shot, anchor)
+            self._zoom_restore = before
         except Exception as exc:  # pragma: no cover - errores del sistema
             log.exception("No se pudo iniciar el zoom")
             self.notify("Error al hacer zoom", str(exc), error=True)
@@ -1185,6 +1234,9 @@ class Controller(QObject):
         with_drawing = with_drawing and self.visible  # (lo ocultado no aparece en el recorte)
         restore = {"drawing": self.drawing, "visible": self.visible, "to_board": to_board}
         if ov.zoom_active:  # se recorta lo que se ve ampliado
+            if self._zoom_restore is not None:  # (al terminar, el modo de antes del zoom)
+                restore.update(self._zoom_restore)
+                self._zoom_restore = None
             try:
                 shot = ov.render_view(with_drawing)
                 ov.end_zoom()
@@ -1302,15 +1354,15 @@ class Controller(QObject):
         self._restore_after_crop(state)
 
     def _restore_after_crop(self, state: dict) -> None:
-        if not state["visible"]:
-            self.toggle_visible()
-        elif not state["drawing"]:
-            self.set_drawing(False)
+        self._restore_mode(state)
         self._changed(cursor=True)
 
     def exit_zoom(self) -> None:
         for ov in self.overlays.values():
             ov.end_zoom()
+        before, self._zoom_restore = self._zoom_restore, None
+        if before is not None:
+            self._restore_mode(before)
         self._changed(cursor=True)
 
     def zoom_changed(self, ov: Overlay) -> None:
@@ -1544,6 +1596,7 @@ class Controller(QObject):
         if index == self.page_index:
             return
         self.page_index = index
+        self._adapt_color()
         self._rebuild(None)
         self._changed(repaint=True)
 
@@ -1567,6 +1620,7 @@ class Controller(QObject):
         else:
             del self.pages[self.page_index]
             self.page_index = min(self.page_index, len(self.pages) - 1)
+        self._adapt_color()
         self.dirty = True
         self._rebuild(None)
         self._changed(repaint=True)
@@ -1639,6 +1693,7 @@ class Controller(QObject):
         self._recovery_open = recovered
         self._suggested_name = autosave.original_name(recovered) if recovered else ""
         self.dirty = recovered is not None
+        self._adapt_color()
         self._show_file_state()
         self._rebuild(None)
         self._changed(repaint=True)
@@ -2091,6 +2146,7 @@ class Controller(QObject):
                 step()
             except Exception:  # ajuste dañado: se queda el valor por defecto
                 log.exception("Ajuste no válido; se usa su valor por defecto")
+        self._adapt_color()
 
     def _save_settings(self) -> None:
         s = self.settings
@@ -2126,7 +2182,7 @@ El <b>Manual de usuario</b> (PDF) explica todas las funciones.</p>
 <table cellspacing="0" cellpadding="2">
 <tr><td colspan="2"><b>Atajos globales</b> (desde cualquier aplicación)</td></tr>
 <tr><td><b>Ctrl+Alt+D</b></td><td>Activar / desactivar el dibujo</td></tr>
-<tr><td><b>Ctrl+Alt+H</b></td><td>Mostrar / ocultar la pizarra</td></tr>
+<tr><td><b>Ctrl+Alt+H</b></td><td>Ocultar la pizarra / volver a como estaba</td></tr>
 <tr><td><b>Ctrl+Alt+Z</b></td><td>Zoom de la zona bajo el cursor</td></tr>
 <tr><td><b>Ctrl+Alt+F</b></td><td>Foco (oscurece todo menos el cursor)</td></tr>
 <tr><td><b>Ctrl+Alt+M</b></td><td>Resaltar el cursor y los clics</td></tr>
