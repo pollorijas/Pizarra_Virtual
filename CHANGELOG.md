@@ -9,7 +9,7 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
-## [Sin publicar]
+## [1.7.0] - 2026-12-25
 
 ### Añadido
 - Barra básica: botón con las **opciones de la herramienta** (tipo de pincel, formas perfectas,
