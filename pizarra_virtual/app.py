@@ -8,7 +8,7 @@ import logging
 from PySide6.QtCore import (
     QEvent, QObject, QSettings, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from shiboken6 import isValid
 
@@ -22,16 +22,13 @@ from .controller_selection import Selection
 from .controller_sessions import Sessions
 from .controller_settings import SettingsStore
 from .controller_toolbar import ToolbarHost
+from .controller_tools import ToolState
 from .controller_tray import TrayIcon
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
-from .items import (
-    NoteItem, StampItem, resolve_items,
-)
 from .overlay import Overlay, make_stamp_cursor, make_tool_cursor
 from .toolbar import Toolbar
 from .tools import (
-    BRUSH_LABELS, DEFAULT_COLOR, EXTRA_SHAPES, NOTE_COLORS, POLYGON_SIDES,
-    STAMPS, TOOL_SPECS, BrushType, Tool, adapt_color,
+    Tool,
 )
 
 log = logging.getLogger(__name__)
@@ -189,6 +186,40 @@ class Controller(QObject):
     confirm_delete_page = forward("document")
     _edits = forward("document")
     _rebuild = forward("document")
+    tool = forward("tools")
+    brush_type = forward("tools")
+    color = forward("tools")
+    sizes = forward("tools")
+    opacities = forward("tools")
+    fill_shapes = forward("tools")
+    text_bold = forward("tools")
+    stamp_kind = forward("tools")
+    recognize_shapes = forward("tools")
+    extra_shape = forward("tools")
+    note_color = forward("tools")
+    size_for = forward("tools")
+    opacity_for = forward("tools")
+    set_tool = forward("tools")
+    set_stamp_kind = forward("tools")
+    set_recognize_shapes = forward("tools")
+    toggle_recognize_shapes = forward("tools")
+    cycle_stamp = forward("tools")
+    cycle_polygon = forward("tools")
+    next_stamp_number = forward("tools")
+    make_stamp = forward("tools")
+    note_rgba = forward("tools")
+    set_note_color = forward("tools")
+    set_brush_type = forward("tools")
+    cycle_brush_type = forward("tools")
+    set_color = forward("tools")
+    set_size = forward("tools")
+    step_size = forward("tools")
+    set_opacity = forward("tools")
+    step_opacity = forward("tools")
+    set_fill = forward("tools")
+    set_text_bold = forward("tools")
+    adopt_text_style = forward("tools")
+    _adapt_color = forward("tools")
     # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
@@ -207,20 +238,9 @@ class Controller(QObject):
         self.settings_store = SettingsStore(self)
         self.selection = Selection(self)
         self.document = Document(self)
+        self.tools = ToolState(self)
         # ---- fin de las partes
 
-        # Estado de herramientas
-        self.tool = Tool.BRUSH
-        self.brush_type = BrushType.HARD
-        self.color = QColor(DEFAULT_COLOR)
-        self.sizes = {t: s.default_size for t, s in TOOL_SPECS.items()}
-        self.opacities = {t: s.default_opacity for t, s in TOOL_SPECS.items()}
-        self.fill_shapes = False
-        self.text_bold = False
-        self.stamp_kind = "check"
-        self.recognize_shapes = False  # «Formas perfectas»: opción que se activa a voluntad
-        self.extra_shape = Tool.HEXAGON  # última figura elegida en «Más figuras»
-        self.note_color = "yellow"  # papel de las notas adhesivas nuevas
         self._load_settings()
 
         # Estado de la aplicación
@@ -420,171 +440,7 @@ class Controller(QObject):
             keys.insert(0, primary.key)
         return keys
 
-    # ================================================================== herramientas
-
-    def size_for(self, tool: Tool) -> int:
-        return self.sizes[tool]
-
-    def opacity_for(self, tool: Tool) -> int:
-        return self.opacities[tool]
-
-    def set_tool(self, tool: Tool) -> None:
-        tool = Tool(tool)
-        if tool in EXTRA_SHAPES:
-            self.extra_shape = tool
-        if tool != Tool.TEXT:
-            self._finish_all()
-        else:  # (un texto abierto sigue abierto, pero la selección ya no tiene sentido)
-            for ov in self.overlays.values():
-                ov.clear_selection()
-        self.tool = tool
-        if not self.drawing:
-            self.set_drawing(True)
-        self._changed(cursor=True, repaint=True)
-
-    def set_stamp_kind(self, kind: str) -> None:
-        if kind in STAMPS:
-            self.stamp_kind = kind
-            self.set_tool(Tool.STAMP)
-            self._changed(cursor=True)
-
-    def set_recognize_shapes(self, on: bool) -> None:
-        self.recognize_shapes = bool(on)
-        self._changed()
-
-    def toggle_recognize_shapes(self) -> None:
-        self.set_recognize_shapes(not self.recognize_shapes)
-        self.notify("Formas perfectas " + ("activadas" if self.recognize_shapes else "desactivadas"),
-                    "Las líneas, círculos, rectángulos y polígonos dibujados a mano se convierten en figuras."
-                    if self.recognize_shapes else "Los trazos se quedan tal como los dibujas.")
-
-    def cycle_stamp(self) -> None:
-        """Tecla S: elige la herramienta Sellos; si ya está elegida, pasa al siguiente sello."""
-        if self.tool != Tool.STAMP:
-            self.set_tool(Tool.STAMP)
-            return
-        order = list(STAMPS)
-        self.set_stamp_kind(order[(order.index(self.stamp_kind) + 1) % len(order)])
-
-    def cycle_polygon(self) -> None:
-        """Tecla P: pentágono → hexágono → octágono."""
-        order = list(POLYGON_SIDES)
-        if self.tool in order:
-            self.set_tool(order[(order.index(self.tool) + 1) % len(order)])
-        else:
-            self.set_tool(self.extra_shape if self.extra_shape in order else Tool.HEXAGON)
-
-    def next_stamp_number(self) -> int:
-        """Siguiente número para el sello «número» en la página (sigue la cuenta tras deshacer).
-        Cuenta los sellos que se ven: no los eliminados ni los de antes de «Borrar todo»."""
-        items = resolve_items([item for _, item in self.history])
-        nums = [int(i.label) for i in items if isinstance(i, StampItem) and i.kind == "number"
-                and i.label.isascii() and i.label.isdigit()]
-        return max(nums, default=0) + 1
-
-    def make_stamp(self, x: float, y: float) -> StampItem:
-        label = str(self.next_stamp_number()) if self.stamp_kind == "number" else ""
-        return StampItem(self.stamp_kind, self.color.getRgb(), float(self.sizes[Tool.STAMP]),
-                         self.opacities[Tool.STAMP] / 100.0, x, y, label)
-
-    @property
-    def note_rgba(self) -> tuple:
-        return NOTE_COLORS.get(self.note_color, NOTE_COLORS["yellow"])[1]
-
-    def set_note_color(self, key: str) -> None:
-        """Elige el papel de las notas (y cambia el de la nota que se está escribiendo)."""
-        if key not in NOTE_COLORS:
-            return
-        self.note_color = key
-        ed = self.text_editor
-        if ed is not None and isinstance(ed.editing_text, NoteItem):
-            ed.editing_text.color = self.note_rgba
-            ed.restyle_text(self.color.getRgb(), ed.editing_text.size, ed.editing_text.bold)
-        elif self.tool != Tool.NOTE:
-            self.set_tool(Tool.NOTE)
-        self._changed()
-
-    def set_brush_type(self, bt: BrushType) -> None:
-        self.brush_type = BrushType(bt)
-        if self.tool != Tool.BRUSH:
-            self.set_tool(Tool.BRUSH)
-        self._changed(cursor=True)
-
-    def cycle_brush_type(self) -> None:
-        order = list(BRUSH_LABELS)
-        nxt = order[(order.index(self.brush_type) + 1) % len(order)] if self.tool == Tool.BRUSH else self.brush_type
-        self.set_brush_type(nxt)
-
-    def set_color(self, color: QColor) -> None:
-        c = QColor(color)
-        c.setAlpha(255)
-        self.color = c
-        self._restyle_text()
-        self._changed()
-
-    def set_size(self, value: int) -> None:
-        spec = TOOL_SPECS[self.tool]
-        self.sizes[self.tool] = max(spec.min_size, min(spec.max_size, int(value)))
-        self._restyle_text()
-        self._changed(cursor=True)
-
-    def step_size(self, direction: int) -> None:
-        cur = self.sizes[self.tool]
-        step = max(1, round(cur * 0.12))
-        self.set_size(cur + step * (1 if direction > 0 else -1))
-
-    def set_opacity(self, value: int) -> None:
-        self.opacities[self.tool] = max(5, min(100, int(value)))
-        self._restyle_text()
-        self._changed()
-
-    def step_opacity(self, direction: int) -> None:
-        self.set_opacity(self.opacities[self.tool] + (5 if direction > 0 else -5))
-
-    def set_fill(self, on: bool) -> None:
-        self.fill_shapes = bool(on)
-        self._changed()
-
-    def set_text_bold(self, on: bool) -> None:
-        self.text_bold = bool(on)
-        self._restyle_text()
-        self._changed()
-
-    def _text_tool_for(self, item) -> Tool:
-        """Herramienta cuyo tamaño de letra se usa con ese texto (Texto o Nota adhesiva)."""
-        if self.tool in (Tool.TEXT, Tool.NOTE):
-            return self.tool
-        return Tool.NOTE if isinstance(item, NoteItem) else Tool.TEXT
-
-    def _restyle_text(self) -> None:
-        ed = self.text_editor
-        if ed is not None and ed.editing_text is not None:
-            tool = self._text_tool_for(ed.editing_text)
-            ed.restyle_text(self.color.getRgb(), float(self.sizes[tool]), self.text_bold,
-                            self.opacities[Tool.TEXT] / 100.0)
-
-    def adopt_text_style(self, item) -> None:
-        """Al abrir un texto ya escrito, la barra muestra su color, tamaño, opacidad y negrita.
-
-        En una nota adhesiva solo se adoptan el tamaño y la negrita (la letra es siempre oscura).
-        """
-        tool = self._text_tool_for(item)
-        spec = TOOL_SPECS[tool]
-        self.sizes[tool] = max(spec.min_size, min(spec.max_size, int(round(item.size))))
-        self.text_bold = bool(item.bold)
-        if isinstance(item, NoteItem):
-            key = next((k for k, (_l, rgba) in NOTE_COLORS.items() if tuple(rgba) == tuple(item.color)), None)
-            if key:
-                self.note_color = key
-        else:
-            self.color = QColor(*item.rgba[:3])
-            self.opacities[Tool.TEXT] = max(5, min(100, int(round(item.opacity * 100))))
-        self._changed(cursor=True)
-
-    def _adapt_color(self) -> None:
-        """Pasa el color rápido elegido al tono que se lee sobre el fondo de esta página. Solo para
-        lo que se dibuje desde ahora: lo ya dibujado no cambia."""
-        self.color = QColor(adapt_color(self.color.name(), self.background))
+    # ================================================================== refresco
 
     def refresh_cursor(self, ov: Overlay) -> None:
         if self.drawing:
