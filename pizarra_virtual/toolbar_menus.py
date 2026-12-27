@@ -240,7 +240,7 @@ class ToolbarMenus:
 
     def build_spotlight_menu(self) -> QMenu:
         """Menú con la forma del foco (clic derecho sobre el botón del foco)."""
-        from .app import SPOTLIGHT_SHAPES
+        from .controller_presentation import SPOTLIGHT_SHAPES
 
         menu = QMenu(self.tb)
         for key, label in SPOTLIGHT_SHAPES.items():
