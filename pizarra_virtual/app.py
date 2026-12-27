@@ -3,7 +3,6 @@
 Lo demás (sesiones, capturas, presentación, barra, bandeja y ayuda) está en las partes ``controller_*``."""
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 
@@ -18,8 +17,9 @@ from . import render, touchcontact
 from .controller_captures import Captures
 from .controller_help import Help
 from .controller_part import forward
-from .controller_presentation import SPOTLIGHT_DEFAULT, SPOTLIGHT_MAX, SPOTLIGHT_MIN, SPOTLIGHT_SHAPES, Presentation
+from .controller_presentation import Presentation
 from .controller_sessions import Sessions
+from .controller_settings import SettingsStore
 from .controller_toolbar import ToolbarHost
 from .controller_tray import TrayIcon
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
@@ -32,7 +32,7 @@ from .overlay import Overlay, make_stamp_cursor, make_tool_cursor
 from .session import Page
 from .toolbar import Toolbar
 from .tools import (
-    BACKGROUNDS, BRUSH_LABELS, CURTAIN_SIDES, DEFAULT_COLOR, EXTRA_SHAPES, NOTE_COLORS, PATTERNS, POLYGON_SIDES,
+    BACKGROUNDS, BRUSH_LABELS, DEFAULT_COLOR, EXTRA_SHAPES, NOTE_COLORS, PATTERNS, POLYGON_SIDES,
     STAMPS, TOOL_SPECS, BrushType, Tool, adapt_color,
 )
 
@@ -156,6 +156,8 @@ class Controller(QObject):
     _short_screen = forward("toolbar_host")
     _rebuild_toolbar = forward("toolbar_host")
     _raise_toolbar = forward("toolbar_host")
+    _load_settings = forward("settings_store")
+    _save_settings = forward("settings_store")
     # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
@@ -171,6 +173,7 @@ class Controller(QObject):
         self.sessions = Sessions(self)
         self.presentation = Presentation(self)
         self.toolbar_host = ToolbarHost(self)
+        self.settings_store = SettingsStore(self)
         # ---- fin de las partes
 
         # Páginas (cada una con su historial, fondo y pauta)
@@ -1023,114 +1026,3 @@ class Controller(QObject):
 
     def _error(self, title: str, text: str) -> None:
         QMessageBox.warning(self.toolbar, title, text)
-
-    # ================================================================== ajustes
-
-    def _load_settings(self) -> None:
-        """Lee los ajustes guardados. Cada uno por separado: si uno está dañado (p. ej. al volver a
-        una versión anterior) solo ese vuelve a su valor por defecto."""
-        s = self.settings
-
-        def flag(key: str) -> bool:
-            return str(s.value(key, "false")).lower() == "true"
-
-        def tool():
-            self.tool = Tool(s.value("tool", self.tool.value))
-            if self.tool == Tool.LASER:
-                self.tool = Tool.BRUSH  # al arrancar no se oculta el cursor
-
-        def brush():
-            self.brush_type = BrushType(s.value("brush", self.brush_type.value))
-
-        def color():
-            col = QColor(str(s.value("color", DEFAULT_COLOR)))
-            if col.isValid():
-                self.color = col
-
-        def amounts(key, store):
-            raw = s.value(key)
-            if raw:
-                for k, v in json.loads(str(raw)).items():
-                    if k in Tool._value2member_map_:
-                        spec = TOOL_SPECS[Tool(k)]
-                        lo, hi = (spec.min_size, spec.max_size) if key == "sizes" else (5, 100)
-                        try:
-                            store[Tool(k)] = max(lo, min(hi, int(v)))
-                        except (TypeError, ValueError):
-                            pass
-
-        def flags():
-            self.fill_shapes = flag("fill")
-            self.text_bold = flag("text_bold")
-            self.recognize_shapes = flag("recognize_shapes")
-
-        def stamp():
-            kind = str(s.value("stamp_kind", "check"))
-            self.stamp_kind = kind if kind in STAMPS else "check"
-
-        def extra():
-            value = str(s.value("extra_shape", Tool.HEXAGON.value))
-            self.extra_shape = Tool(value) if value in Tool._value2member_map_ and Tool(value) in EXTRA_SHAPES \
-                else Tool.HEXAGON
-
-        def page():
-            bg = str(s.value("background", "transparent"))
-            self.page.background = bg if bg in BACKGROUNDS else "transparent"
-            pat = str(s.value("pattern", "none"))
-            self.page.pattern = pat if pat in PATTERNS else "none"
-
-        def spotlight():
-            self.spotlight_radius = max(SPOTLIGHT_MIN, min(SPOTLIGHT_MAX, int(s.value("spotlight_radius",
-                                                                                    SPOTLIGHT_DEFAULT))))
-
-        def choices():
-            shape = str(s.value("spotlight_shape", "circle"))
-            self.spotlight_shape = shape if shape in SPOTLIGHT_SHAPES else "circle"
-            note = str(s.value("note_color", "yellow"))
-            self.note_color = note if note in NOTE_COLORS else "yellow"
-            side = str(s.value("curtain_side", "top"))
-            self.curtain_side = side if side in CURTAIN_SIDES else "top"
-
-        def modes():
-            basic = s.value("basic_toolbar")
-            if basic is not None:  # si nunca se eligió, depende del alto de la pantalla
-                self.basic_toolbar = str(basic).lower() == "true"
-                self._basic_chosen = True
-            touch = s.value("touch_mode")
-            if touch is not None:  # si nunca se eligió, depende de si hay pantalla táctil
-                self.touch_mode = str(touch).lower() == "true"
-                self._touch_chosen = True
-
-        for step in (tool, brush, color, lambda: amounts("sizes", self.sizes),
-                     lambda: amounts("opacities", self.opacities), flags, stamp, extra, page, spotlight,
-                     choices, modes):
-            try:
-                step()
-            except Exception:  # ajuste dañado: se queda el valor por defecto
-                log.exception("Ajuste no válido; se usa su valor por defecto")
-        self._adapt_color()
-
-    def _save_settings(self) -> None:
-        s = self.settings
-        s.setValue("tool", self.tool.value)
-        s.setValue("brush", self.brush_type.value)
-        s.setValue("color", self.color.name())
-        s.setValue("sizes", json.dumps({t.value: v for t, v in self.sizes.items()}))
-        s.setValue("opacities", json.dumps({t.value: v for t, v in self.opacities.items()}))
-        s.setValue("fill", "true" if self.fill_shapes else "false")
-        s.setValue("text_bold", "true" if self.text_bold else "false")
-        s.setValue("stamp_kind", self.stamp_kind)
-        s.setValue("recognize_shapes", "true" if self.recognize_shapes else "false")
-        s.setValue("extra_shape", self.extra_shape.value)
-        s.setValue("background", self.background)
-        s.setValue("pattern", self.pattern)
-        s.setValue("spotlight_radius", self.spotlight_radius)
-        s.setValue("spotlight_shape", self.spotlight_shape)
-        s.setValue("note_color", self.note_color)
-        s.setValue("curtain_side", self.curtain_side)
-        # Solo si el usuario los eligió: si no, se siguen detectando solos (pantalla táctil, alto)
-        if self._touch_chosen:
-            s.setValue("touch_mode", "true" if self.touch_mode else "false")
-        if self._basic_chosen:
-            s.setValue("basic_toolbar", "true" if self.basic_toolbar else "false")
-        s.sync()
