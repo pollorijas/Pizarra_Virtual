@@ -51,7 +51,8 @@ def _stroke(ctrl, y=100, color=(0, 0, 0, 255)):
 
 
 def _screen(monkeypatch, color="#ffffff"):
-    img = QImage(800, 800, QImage.Format.Format_ARGB32_Premultiplied)
+    screen = QApplication.primaryScreen()  # (del tamaño de la pantalla de verdad, como la captura real)
+    img = QImage(screen.size() * screen.devicePixelRatio(), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(color))
     monkeypatch.setattr(capture, "grab_screen", lambda _s: img)
 

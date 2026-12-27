@@ -264,7 +264,7 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
             def gesture(pts, end=None) -> None:
                 """El mismo recorrido con ratón, lápiz o dedo, terminado de distintas formas."""
                 device = r.choice(("raton", "lapiz", "dedo"))
-                end = end or r.choice(("soltar", "soltar", "soltar", "cancelar", "ocultar", "deshacer"))
+                end = end or r.choice(("soltar", "soltar", "soltar", "cancelar", "cancelar", "ocultar", "deshacer"))
                 mods = r.choice((MODS[0], Qt.KeyboardModifier.ShiftModifier))
                 events.append(f"{device} {end}")
                 if device == "raton":
@@ -290,6 +290,9 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                 elif end == "cancelar" and device == "raton":
                     mouse(QEvent.Type.MouseButtonPress, last, R, L | R, mods)
                     mouse(QEvent.Type.MouseButtonRelease, last, R, L, mods)
+                elif end == "cancelar" and device == "lapiz":
+                    tablet(QEvent.Type.TabletPress, last, R, L | R, 0.4)
+                    tablet(QEvent.Type.TabletRelease, last, R, NONE, 0.0)
                 elif end == "cancelar" and device == "dedo":
                     touch(QEvent.Type.TouchCancel, [(0, S.Updated, last)])
                     snapshot("(cancelado)")
@@ -304,9 +307,12 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                     tick(600)
 
             def second_finger(pos) -> None:
-                """Un dedo empieza algo y otro lo convierte en un gesto (deshacer)."""
+                """Un dedo empieza algo (a veces ya lo ha movido) y otro lo convierte en un gesto."""
                 far = QPointF(40, 760)
                 touch(QEvent.Type.TouchBegin, [(0, S.Pressed, pos)])
+                if r.random() < 0.6:
+                    pos = pos + QPointF(r.randint(-60, 60), r.randint(20, 60))
+                    touch(QEvent.Type.TouchUpdate, [(0, S.Updated, pos)])
                 snapshot("(un dedo)")
                 touch(QEvent.Type.TouchUpdate, [(0, S.Stationary, pos), (1, S.Pressed, far)])
                 snapshot("(dos dedos)")
@@ -676,22 +682,32 @@ def _both(base: str, seeds: list[int], args, out: str, prefix: str) -> tuple[int
 
 def _compare(a: str, b: str) -> tuple[int, dict[int, str], int]:
     """Compara dos registros. Devuelve (pasos iguales, primera diferencia por semilla, excepciones)."""
-    with open(a, encoding="utf-8") as fa, open(b, encoding="utf-8") as fb:
-        la, lb = fa.readlines(), fb.readlines()
+    before, now = _by_seed(a), _by_seed(b)
     same, diffs = 0, {}
-    failures = sum("EXCEPCION" in x for x in la)
-    for x, y in zip(la, lb):
-        if x == y:
-            same += 1
+    failures = sum("EXCEPCION" in x for lines in before.values() for x in lines)
+    for seed in sorted({*before, *now}):
+        la, lb = before.get(seed, []), now.get(seed, [])
+        first = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
+        same += first
+        if first == len(la) == len(lb):
             continue
-        dx, dy = json.loads(x), json.loads(y)
-        if dx["semilla"] in diffs:
-            continue  # solo la primera diferencia de cada semilla: lo demás es consecuencia
+        if first in (len(la), len(lb)):
+            diffs[seed] = f"semilla {seed}: una versión hizo {len(la)} pasos y la otra {len(lb)}"
+            continue
+        # (solo la primera diferencia de cada semilla: lo demás es consecuencia)
+        dx, dy = json.loads(la[first]), json.loads(lb[first])
         what = [f"    {k}: {_short(dx.get(k), dy.get(k))}" for k in {**dx, **dy} if dx.get(k) != dy.get(k)]
-        diffs[dx["semilla"]] = (f"semilla {dx['semilla']}, paso {dx['paso']}, acción «{dx['accion']}»:\n" + "\n".join(what))
-    if len(la) != len(lb):
-        diffs.setdefault(-1, f"Una versión hizo {len(la)} pasos y la otra {len(lb)}")
+        diffs[seed] = (f"semilla {seed}, paso {dx['paso']}, acción «{dx['accion']}»:\n" + "\n".join(what))
     return same, diffs, failures
+
+
+def _by_seed(path: str) -> dict[int, list[str]]:
+    seeds: dict[int, list[str]] = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                seeds.setdefault(json.loads(line)["semilla"], []).append(line)
+    return seeds
 
 
 def _short(a, b) -> str:
@@ -729,8 +745,9 @@ def main() -> int:
             if diffs:
                 again = _both(base, sorted(diffs), args, out, "repetida_")
                 failed = failed or again[3]
-                unstable = [s for s in diffs if s not in again[1]]
-                diffs = again[1]
+                if not again[3]:  # (si la repetición no terminó, no se descarta nada)
+                    unstable = [s for s in diffs if s not in again[1]]
+                    diffs = again[1]
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", base], cwd=ROOT, check=False)
     print("\n".join(list(diffs.values())[:8]))
