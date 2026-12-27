@@ -145,7 +145,8 @@ class Selection(ControllerPart):
         ov, at = self._paste_target()
         if ov is None:
             return False
-        item = TextItem(self.ctrl.color.getRgb(), float(self.ctrl.sizes[Tool.TEXT]), self.ctrl.opacities[Tool.TEXT] / 100.0,
+        item = TextItem(self.ctrl.color.getRgb(), float(self.ctrl.sizes[Tool.TEXT]),
+                        self.ctrl.opacities[Tool.TEXT] / 100.0,
                         at.x(), at.y(), render.pasteable_text(text), self.ctrl.text_bold)
         self.ctrl.push(ov.key, item)
         ov.apply_item(item)

@@ -1,6 +1,6 @@
-"""Controlador principal: herramientas, páginas e historial, modos, pantallas, atajos y ajustes.
+"""Controlador principal: arranque y salida, pantallas, atajos globales y teclado del texto.
 
-Lo demás (sesiones, capturas, presentación, barra, bandeja y ayuda) está en las partes ``controller_*``."""
+Lo demás (páginas, herramientas, modos, sesiones, capturas…) está en las partes ``controller_*``."""
 from __future__ import annotations
 
 import logging

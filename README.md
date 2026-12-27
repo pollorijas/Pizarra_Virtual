@@ -417,7 +417,12 @@ Pizarra_Virtual/
 ├── CHANGELOG.md                  # Registro de cambios de todas las versiones
 ├── pizarra_virtual/
 │   ├── main.py                   # Arranque: DPI, instancia única, registro de errores
-│   ├── app.py                    # Controlador: herramientas, páginas, modos, pantallas, atajos y ajustes
+│   ├── app.py                    # Controlador: arranque, pantallas, atajos globales; reúne estas partes:
+│   ├── controller_document.py    #   · páginas, deshacer y rehacer, fondo y pauta
+│   ├── controller_tools.py       #   · herramienta elegida y sus opciones
+│   ├── controller_selection.py   #   · selección, pegado y plantillas
+│   ├── controller_modes.py       #   · dibujar, ratón libre u oculta
+│   ├── controller_settings.py    #   · ajustes que se recuerdan
 │   ├── controller_sessions.py    #   · sesiones, recuperación y PDF
 │   ├── controller_captures.py    #   · zoom, recortes y capturas
 │   ├── controller_presentation.py #  · foco, cursor, teclas, cortina, instrumentos y temporizador
