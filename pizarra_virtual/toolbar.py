@@ -5,7 +5,7 @@ import html
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QColorDialog, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu,
     QPushButton, QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .toolbar_menus import ToolbarMenus
+from .toolbar_shortcuts import ToolbarShortcuts
 from .toolbar_style import BTN, STYLE, scoped, touch_style
 from .tools import (
     BACKGROUNDS, BASIC_TOOLS, BRUSH_LABELS, EXTRA_SHAPES, FILLABLE_SHAPES, MAIN_TOOLS, PALETTE,
@@ -80,11 +81,10 @@ class Toolbar(QWidget):
         self.btn = int(round(BTN * k))
         self.col_width = 3 * self.btn + 2 * 4
         self.setStyleSheet(scoped(STYLE + (touch_style(k / ctrl.touch_scale) if ctrl.touch_mode and k > 1 else "")))
-        self._shortcuts: list[QShortcut] = []
         self._color_css = ""
         self._sync_shape = None
         self._build()
-        self._build_shortcuts()
+        self.shortcuts = ToolbarShortcuts(self)
         self.sync()
         self.winId()  # ventana nativa: permite saber cuándo pasa a otro monitor
         self._watched_screen = None
@@ -525,70 +525,6 @@ class Toolbar(QWidget):
         self._add_grid(c2, (self.prev_btn, self.page_btn, self.next_btn))
         c2.addWidget(self.layout_btn)
 
-    def _build_shortcuts(self) -> None:
-        c = self.ctrl
-
-        def add(seq: str, fn):
-            sc = QShortcut(QKeySequence(seq), self)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(fn)
-            self._shortcuts.append(sc)
-
-        for tool, spec in TOOL_SPECS.items():
-            if spec.key not in ("P", "S"):  # P y S tienen su propio ciclo (abajo)
-                add(spec.key, lambda t=tool: c.set_tool(t))
-        add("P", c.cycle_polygon)
-        add("S", c.cycle_stamp)
-        add("B", c.cycle_brush_type)
-        add("R", lambda: c.set_fill(not c.fill_shapes))
-        add("F", c.toggle_spotlight)
-        add("Shift+F", c.toggle_spotlight_shape)
-        add("V", c.toggle_curtain)
-        add("Shift+V", c.cycle_curtain_side)
-        add("M", c.toggle_highlight)
-        add("Down", lambda: c.curtain_arrow(0, 1))
-        add("Up", lambda: c.curtain_arrow(0, -1))
-        add("Right", lambda: c.curtain_arrow(1, 0))
-        add("Left", lambda: c.curtain_arrow(-1, 0))
-        add("X", lambda: c.start_crop())
-        add("Ctrl+Alt+R", lambda: c.start_crop())
-        add("Ctrl+Alt+K", c.toggle_show_keys)
-        add("PgDown", c.next_page)
-        add("PgUp", c.prev_page)
-        add("N", c.new_page)
-        add("Ctrl+S", lambda: c.save_session())
-        add("Ctrl+Shift+S", lambda: c.save_session(ask=True))
-        add("Ctrl+O", lambda: c.open_session())
-        add("Ctrl+N", lambda: c.new_session())
-        add("Ctrl+P", lambda: c.export_pdf())
-        add("Ctrl+Alt+F", c.toggle_spotlight)
-        add("Ctrl+Alt+M", c.toggle_highlight)
-        add("C", self.pick_color)
-        add("I", lambda: c.toggle_instrument("ruler"))
-        add("Y", lambda: c.toggle_instrument("protractor"))
-        add("Shift+C", lambda: c.toggle_instrument("compass"))
-        add("+", lambda: c.step_size(1))
-        add("-", lambda: c.step_size(-1))
-        add("]", lambda: c.step_size(1))
-        add("[", lambda: c.step_size(-1))
-        add("Ctrl+Z", c.undo)
-        add("Ctrl+Y", c.redo)
-        add("Ctrl+Shift+Z", c.redo)
-        add("Del", c.delete_key)
-        add("Ctrl+D", c.duplicate_selection)
-        add("Ctrl+A", c.select_all)
-        add("Ctrl+V", c.paste)
-        add("G", c.toggle_recognize_shapes)
-        add("Esc", c.escape)
-        add("Z", c.toggle_zoom)
-        add("Ctrl+Alt+Z", c.toggle_zoom)
-        add("F1", c.show_help)
-        # Duplicados locales de los atajos globales (útiles si el registro global falla).
-        add("Ctrl+Alt+D", c.toggle_drawing)
-        add("Ctrl+Alt+H", c.toggle_visible)
-        add("Ctrl+Alt+S", lambda: c.capture(with_drawing=True))
-        add("Ctrl+Alt+Shift+S", lambda: c.capture(with_drawing=False))
-
     # ------------------------------------------------------------------ acciones
 
     def pick_color(self) -> None:
@@ -846,8 +782,7 @@ class Toolbar(QWidget):
 
     def dispose(self) -> None:
         """La barra se va a sustituir: sus atajos dejan de responder ya (antes de destruirla)."""
-        for sc in self._shortcuts:
-            sc.setEnabled(False)
+        self.shortcuts.disable()
 
     def closeEvent(self, ev):  # noqa: N802
         """Alt+F4 sobre esta ventana cierra todo el programa, nunca solo esta ventana."""
@@ -898,3 +833,7 @@ class Toolbar(QWidget):
 
     def build_spotlight_menu(self) -> QMenu:
         return self.menus.build_spotlight_menu()
+
+    @property
+    def _shortcuts(self) -> list:
+        return self.shortcuts.items
