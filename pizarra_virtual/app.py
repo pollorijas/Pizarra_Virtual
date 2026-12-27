@@ -16,6 +16,7 @@ from . import touchcontact
 from .controller_captures import Captures
 from .controller_document import Document
 from .controller_help import Help
+from .controller_modes import Modes
 from .controller_part import forward
 from .controller_presentation import Presentation
 from .controller_selection import Selection
@@ -220,6 +221,16 @@ class Controller(QObject):
     set_text_bold = forward("tools")
     adopt_text_style = forward("tools")
     _adapt_color = forward("tools")
+    drawing = forward("modes")
+    visible = forward("modes")
+    set_drawing = forward("modes")
+    sheet_visible = forward("modes")
+    toggle_drawing = forward("modes")
+    toggle_visible = forward("modes")
+    use_mouse = forward("modes")
+    escape = forward("modes")
+    _set_visible = forward("modes")
+    _restore_mode = forward("modes")
     # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
@@ -239,14 +250,12 @@ class Controller(QObject):
         self.selection = Selection(self)
         self.document = Document(self)
         self.tools = ToolState(self)
+        self.modes = Modes(self)
         # ---- fin de las partes
 
         self._load_settings()
 
         # Estado de la aplicación
-        self.drawing = True
-        self.visible = True
-        self._resume_drawing = True  # modo que había al ocultar la pizarra (vuelve al mostrarla)
         self.text_editor: Overlay | None = None
         self._shutting_down = False
         self._close_pending = False
@@ -463,87 +472,6 @@ class Controller(QObject):
             self.ensure_ticking()
         self.state_changed.emit()
         self._update_tray()
-
-    # ================================================================== modos
-
-    def set_drawing(self, on: bool) -> None:
-        on = bool(on)
-        if not on and self.crop_active:  # en «Ratón libre» no puede quedar la pantalla congelada
-            self.abort_crop()
-        if on and not self.visible:
-            self._set_visible(True)
-        if not on:
-            self._zoom_restore = None  # (se eligió el modo: al salir del zoom no hay nada que restaurar)
-        self.drawing = on
-        for ov in self.overlays.values():
-            ov.apply_input_mode()
-        # Cambiar el modo de entrada puede reordenar las ventanas «siempre encima» y dejar
-        # la barra debajo de la hoja: se vuelve a subir ahora y tras procesar ese cambio.
-        self._raise_toolbar(activate=on)
-        self._changed(repaint=True)
-
-    @property
-    def sheet_visible(self) -> bool:
-        """La hoja de fondo (color y pauta) solo se muestra en modo «Dibujando»."""
-        return self.drawing
-
-    def toggle_drawing(self) -> None:
-        self.set_drawing(not self.drawing or not self.visible)
-
-    def _set_visible(self, on: bool) -> None:
-        self.visible = on
-        for ov in self.overlays.values():
-            if on:
-                ov.show()
-            else:
-                ov.finish_current()
-                ov.hide()
-        if on:
-            self._raise_toolbar()
-
-    def toggle_visible(self) -> None:
-        if self.crop_active:
-            self.abort_crop()
-        if self.visible:
-            before, self._zoom_restore = self._zoom_restore, None
-            self._hide_board(before["drawing"] if before is not None else self.drawing)
-        else:
-            self._set_visible(True)
-            self.set_drawing(self._resume_drawing)
-
-    def use_mouse(self) -> None:
-        """«Ratón libre», mostrando la pizarra si estaba oculta."""
-        if not self.visible:
-            self._set_visible(True)
-        self.set_drawing(False)
-
-    def _hide_board(self, resume_drawing: bool) -> None:
-        """Oculta la pizarra; al mostrarla vuelve a «Dibujando» o a «Ratón libre»."""
-        for ov in self.overlays.values():
-            ov.end_zoom()
-        self._set_visible(False)
-        self.drawing = False
-        self._resume_drawing = resume_drawing
-        self._changed()
-
-    def _restore_mode(self, state: dict) -> None:
-        """Vuelve al modo que había antes de un recorte o de un zoom."""
-        if not state["visible"]:
-            self._hide_board(self._resume_drawing)
-        elif not state["drawing"]:
-            self.set_drawing(False)
-
-    def escape(self) -> None:
-        """Esc: cancela el recorte, sale del zoom o quita la selección; si no, pasa a «Ratón libre»."""
-        if self.crop_active:
-            self.cancel_crop()
-        elif self.zoom_active:
-            self.exit_zoom()
-        elif self.has_selection:
-            for ov in self.overlays.values():
-                ov.clear_selection()
-        else:
-            self.set_drawing(False)
 
     # ================================================================== texto
 
