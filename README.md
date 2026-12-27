@@ -344,6 +344,16 @@ python -m pytest -q
 atajos globales y capturas del escritorio que comprueban que el trazo y el zoom se ven de verdad.
 GitHub Actions las ejecuta a 100 % y a 150 % de escala en cada compilación.
 
+### Comparar con otra versión
+
+Al reordenar el código sin cambiar lo que hace, `tools/comparar.py` ejecuta las mismas acciones al azar
+(ratón, lápiz, dedos, teclado, botones, menús) en otra versión de git y en la actual, y avisa si algo
+difiere: el dibujo, la barra, el estado, los ajustes o el archivo guardado.
+
+```bat
+python tools/comparar.py v1.7.0
+```
+
 ## Stack tecnológico y justificación
 
 **Python 3.12 + PySide6 (Qt 6.8 LTS) + PyInstaller.**

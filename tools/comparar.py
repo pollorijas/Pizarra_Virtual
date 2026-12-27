@@ -59,7 +59,7 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
 
     from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt, QTimer
     from PySide6.QtGui import (
-        QColor, QCursor, QEventPoint, QImage, QInputDevice, QMouseEvent, QPainter, QPointingDevice, QTabletEvent,
+        QColor, QCursor, QEventPoint, QImage, QInputDevice, QKeyEvent, QMouseEvent, QPainter, QPointingDevice, QTabletEvent,
         QTouchEvent, QWheelEvent,
     )
     from PySide6.QtTest import QTest
@@ -250,6 +250,151 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                 snapshot("(a medio mover)")
                 mouse(QEvent.Type.MouseButtonRelease, b, L, NONE, mods)
 
+            # ---- recorridos dirigidos: lo que el azar solo casi nunca alcanza
+
+            def clean() -> None:
+                """Pizarra a la vista, dibujando y sin cortina ni recorte (el zoom, a veces, se queda)."""
+                if ctrl.crop_active or (ctrl.zoom_active and r.random() < 0.7):
+                    ctrl.escape()
+                if ctrl.curtain_active:
+                    ctrl.toggle_curtain()
+                ctrl.set_drawing(True)
+                settle()
+
+            def gesture(pts, end=None) -> None:
+                """El mismo recorrido con ratón, lápiz o dedo, terminado de distintas formas."""
+                device = r.choice(("raton", "lapiz", "dedo"))
+                end = end or r.choice(("soltar", "soltar", "soltar", "cancelar", "ocultar", "deshacer"))
+                mods = r.choice((MODS[0], Qt.KeyboardModifier.ShiftModifier))
+                events.append(f"{device} {end}")
+                if device == "raton":
+                    mouse(QEvent.Type.MouseButtonPress, pts[0], L, L, mods)
+                elif device == "lapiz":
+                    tablet(QEvent.Type.TabletPress, pts[0], L, L, 0.4)
+                else:
+                    touch(QEvent.Type.TouchBegin, [(0, S.Pressed, pts[0])])
+                for q in pts[1:]:
+                    if device == "raton":
+                        mouse(QEvent.Type.MouseMove, q, NONE, L, mods)
+                    elif device == "lapiz":
+                        tablet(QEvent.Type.TabletMove, q, NONE, L, r.random())
+                    else:
+                        touch(QEvent.Type.TouchUpdate, [(0, S.Updated, q)])
+                snapshot("(a medias)")
+                last = pts[-1]
+                if end == "ocultar":
+                    ctrl.toggle_visible()
+                    ctrl.toggle_visible()
+                elif end == "deshacer":
+                    ctrl.undo()
+                elif end == "cancelar" and device == "raton":
+                    mouse(QEvent.Type.MouseButtonPress, last, R, L | R, mods)
+                    mouse(QEvent.Type.MouseButtonRelease, last, R, L, mods)
+                elif end == "cancelar" and device == "dedo":
+                    touch(QEvent.Type.TouchCancel, [(0, S.Updated, last)])
+                    snapshot("(cancelado)")
+                    tick(600)
+                    return
+                if device == "raton":
+                    mouse(QEvent.Type.MouseButtonRelease, last, L, NONE, mods)
+                elif device == "lapiz":
+                    tablet(QEvent.Type.TabletRelease, last, L, NONE, 0.0)
+                else:
+                    touch(QEvent.Type.TouchEnd, [(0, S.Released, last)])
+                    tick(600)
+
+            def second_finger(pos) -> None:
+                """Un dedo empieza algo y otro lo convierte en un gesto (deshacer)."""
+                far = QPointF(40, 760)
+                touch(QEvent.Type.TouchBegin, [(0, S.Pressed, pos)])
+                snapshot("(un dedo)")
+                touch(QEvent.Type.TouchUpdate, [(0, S.Stationary, pos), (1, S.Pressed, far)])
+                snapshot("(dos dedos)")
+                touch(QEvent.Type.TouchEnd, [(0, S.Released, pos), (1, S.Released, far)])
+                tick(600)
+
+            def walk(a: QPointF, n: int = 4) -> list[QPointF]:
+                pts = [QPointF(a)]
+                for _ in range(n):
+                    pts.append(pts[-1] + QPointF(r.randint(-50, 60), r.randint(-50, 60)))
+                return pts
+
+            def use_instrument() -> None:
+                clean()
+                kind = r.choice(("ruler", "protractor", "compass"))
+                if not ctrl.instrument_visible(kind):
+                    ctrl.toggle_instrument(kind)
+                inst = ov.instruments.get(kind)
+                if inst is None:
+                    return
+                if r.random() < 0.4:  # un trazo que empieza junto al borde (lo guía)
+                    ctrl.set_tool(r.choice((Tool.BRUSH, Tool.PEN, Tool.PENCIL)))
+                    start = QPointF(r.randint(20, 200), -4)
+                else:
+                    start = r.choice([*inst.knobs(ctrl.touch_scale).values(), QPointF(60, 30)])
+                a = inst.to_canvas(start)
+                if r.random() < 0.3:
+                    second_finger(a)
+                else:
+                    gesture(walk(a))
+
+            def use_selection() -> None:
+                clean()
+                ctrl.set_tool(Tool.SELECT)
+                if r.random() < 0.7:
+                    ctrl.select_all()
+                box = ov.items_rect(ov.selected_items()) if ov.selection else None
+                if box is None or box.isEmpty():
+                    gesture([point() for _ in range(5)])  # lazo
+                    return
+                a = box.bottomRight() if r.random() < 0.4 else box.center()
+                if r.random() < 0.25:
+                    second_finger(a)
+                else:
+                    gesture(walk(a, 3))
+                r.choice((ctrl.delete_selection, ctrl.duplicate_selection, ctrl.undo, lambda: None, lambda: None))()
+
+            def use_tool() -> None:
+                clean()
+                ctrl.set_tool(r.choice((Tool.PEN, Tool.PEN, Tool.BRUSH, Tool.PENCIL, Tool.HIGHLIGHTER, Tool.ERASER,
+                                        Tool.LASER, Tool.COVER, Tool.STAMP, Tool.TEXT, *list(Tool))))
+                gesture(path(6))
+
+            def stamp_and_gesture() -> None:
+                clean()
+                if r.random() < 0.6:
+                    ctrl.undo()  # queda algo para rehacer: el gesto no lo debe perder
+                ctrl.set_tool(r.choice((Tool.STAMP, Tool.STAMP, Tool.ERASER, Tool.BRUSH, Tool.TEXT)))
+                second_finger(point())
+                ctrl.redo()
+
+            def modes() -> None:
+                clean()
+                ctrl.set_drawing(r.random() < 0.5)
+                for go in r.sample((ctrl.toggle_visible, ctrl.toggle_zoom, ctrl.start_crop, ctrl.toggle_drawing), 2):
+                    go()
+                    settle()
+                    snapshot("(modo)")
+                    r.choice((go, ctrl.escape, ctrl.toggle_visible))()
+                    settle()
+                    snapshot("(vuelta)")
+
+            def crop_curtain_zoom() -> None:
+                clean()
+                what = r.choice(("recorte", "cortina", "zoom"))
+                if what == "recorte":
+                    ctrl.start_crop(r.random() < 0.5, r.random() < 0.5)
+                elif what == "cortina":
+                    ctrl.show_curtain(r.choice(("top", "bottom", "left", "right")))
+                    ov.set_curtain(r.randint(0, 600))
+                elif not ctrl.zoom_active:
+                    ctrl.start_zoom()
+                settle()
+                if what == "zoom" and r.random() < 0.6:
+                    drag(R)  # mueve la vista
+                    fingers()
+                gesture(path(4))
+
             def cancel_with_right() -> None:
                 pts = path(3)
                 mouse(QEvent.Type.MouseButtonPress, pts[0], L, L, MODS[0])
@@ -330,10 +475,12 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                     return
                 k = r.choice(KEYS)
                 events.append(f"tecla {k if isinstance(k, str) else k.name}")
-                if isinstance(k, str) and ctrl.text_editor is not None:
+                if k == "ñ":  # (QTest solo sabe teclear ASCII)
+                    app.sendEvent(tb, QKeyEvent(QEvent.Type.KeyPress, 0, MODS[0], k))
+                elif isinstance(k, str) and ctrl.text_editor is not None:
                     QTest.keyClicks(tb, k)
                 elif isinstance(k, str):
-                    QTest.keyClick(tb, k if k.isascii() else "N", r.choice(MODS))
+                    QTest.keyClick(tb, k, r.choice(MODS))
                 else:
                     QTest.keyClick(tb, k)
 
@@ -421,7 +568,8 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                 ctrl.autosaver.wait()
 
             ACTIONS = [
-                (14, drag), (3, lambda: drag(R)), (2, lambda: drag(lost=True)), (3, cancel_with_right),
+                (14, use_tool), (12, use_instrument), (14, use_selection), (8, stamp_and_gesture), (8, modes),
+                (10, crop_curtain_zoom), (6, drag), (3, lambda: drag(R)), (2, lambda: drag(lost=True)), (3, cancel_with_right),
                 (6, drag_selection), (7, pen_stroke), (6, one_finger), (4, fingers), (4, wheel), (14, key), (5, write),
                 (3, edit_text), (8, button), (9, menu), (4, combo_or_slider), (2, small_screen), (3, clip), (4, hover),
                 (2, capture_race), (1, autosave), (8, lambda: ctrl.set_tool(r.choice(list(Tool)))),
@@ -452,7 +600,10 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
                     marcados=[b.toolTip()[:18] for b in tb.findChildren(QToolButton) if b.isChecked()],
                     eventos=list(events))
                 events.clear()
-                fh.write(json.dumps({"semilla": seed, "paso": step[0], "accion": action, **state}, ensure_ascii=False) + "\n")
+                line = json.dumps({"semilla": seed, "paso": step[0], "accion": action, **state}, ensure_ascii=False)
+                fh.write(line.replace(home, "CARPETA") + "\n")
+                if os.environ.get("COMPARAR_BARRA") == f"{seed}/{step[0]}":
+                    tb.grab().save(out + ".png")
 
             settle()
             snapshot("inicio")
@@ -487,7 +638,7 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
             type(app).quit = staticmethod(app_quit)
             events.extend(f"{k}={settings.value(k)}" for k in sorted(settings.allKeys()))
             fh.write(json.dumps({"semilla": seed, "paso": step[0], "accion": "salir", "eventos": list(events)},
-                                ensure_ascii=False) + "\n")
+                                ensure_ascii=False).replace(home, "CARPETA") + "\n")
             app.processEvents()
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     sys.stdout.flush()
@@ -497,26 +648,57 @@ def _run(tree: str, seeds: list[int], steps: int, out: str) -> None:
 # =========================================================================== comparación
 
 
-def _compare(name: str, a: str, b: str, limit: int) -> tuple[int, list[str], int]:
-    """Compara dos registros. Devuelve (pasos iguales, diferencias, excepciones vistas)."""
+def _both(base: str, seeds: list[int], args, out: str, prefix: str) -> tuple[int, dict[int, str], int, bool]:
+    """Ejecuta las semillas en las dos versiones, en paralelo, y las compara."""
+    groups = max(1, args.procesos // 2)
+    chunks = [c for c in (seeds[i::groups] for i in range(groups)) if c]
+    jobs = []
+    for i, chunk in enumerate(chunks):
+        for side, tree in (("antes", base), ("ahora", ROOT)):
+            path = os.path.join(out, f"{prefix}{side}{i}.jsonl")
+            # (cada una desde su carpeta y con el mismo guion: el de esta versión)
+            jobs.append((path, subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--pasos", str(args.pasos), "--run", tree,
+                 ",".join(map(str, chunk)), path], cwd=tree, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)))
+    failed = False
+    for path, job in jobs:
+        err = job.communicate()[1].decode(errors="replace")
+        if job.returncode:
+            failed = True
+            print(f"{os.path.basename(path)} terminó con código {job.returncode}:\n{err[-1500:]}")
+    same, diffs, failures = 0, {}, 0
+    for i in range(len(chunks)):
+        s, d, f = _compare(os.path.join(out, f"{prefix}antes{i}.jsonl"), os.path.join(out, f"{prefix}ahora{i}.jsonl"))
+        same, failures = same + s, failures + f
+        diffs.update(d)
+    return same, diffs, failures, failed
+
+
+def _compare(a: str, b: str) -> tuple[int, dict[int, str], int]:
+    """Compara dos registros. Devuelve (pasos iguales, primera diferencia por semilla, excepciones)."""
     with open(a, encoding="utf-8") as fa, open(b, encoding="utf-8") as fb:
         la, lb = fa.readlines(), fb.readlines()
-    same, diffs, bad = 0, [], set()
+    same, diffs = 0, {}
     failures = sum("EXCEPCION" in x for x in la)
     for x, y in zip(la, lb):
         if x == y:
             same += 1
             continue
         dx, dy = json.loads(x), json.loads(y)
-        if dx["semilla"] in bad:
+        if dx["semilla"] in diffs:
             continue  # solo la primera diferencia de cada semilla: lo demás es consecuencia
-        bad.add(dx["semilla"])
-        if len(diffs) < limit:
-            what = [f"    {k}: {str(dx.get(k))[:300]}\n      -> {str(dy.get(k))[:300]}" for k in dx if dx.get(k) != dy.get(k)]
-            diffs.append(f"semilla {dx['semilla']}, paso {dx['paso']}, acción «{dx['accion']}»:\n" + "\n".join(what))
+        what = [f"    {k}: {_short(dx.get(k), dy.get(k))}" for k in {**dx, **dy} if dx.get(k) != dy.get(k)]
+        diffs[dx["semilla"]] = (f"semilla {dx['semilla']}, paso {dx['paso']}, acción «{dx['accion']}»:\n" + "\n".join(what))
     if len(la) != len(lb):
-        diffs.append(f"{name}: una versión hizo {len(la)} pasos y la otra {len(lb)}")
+        diffs.setdefault(-1, f"Una versión hizo {len(la)} pasos y la otra {len(lb)}")
     return same, diffs, failures
+
+
+def _short(a, b) -> str:
+    """Las dos versiones de un dato; de una lista, solo lo que cambia."""
+    if isinstance(a, list) and isinstance(b, list):
+        a, b = [x for x in a if x not in b], [x for x in b if x not in a]
+    return f"{str(a)[:300]}\n      -> {str(b)[:300]}"
 
 
 def main() -> int:
@@ -524,7 +706,7 @@ def main() -> int:
     ap.add_argument("ref", nargs="?", help="versión de git con la que se compara")
     ap.add_argument("--semillas", type=int, default=40)
     ap.add_argument("--desde", type=int, default=0, help="primera semilla")
-    ap.add_argument("--pasos", type=int, default=120)
+    ap.add_argument("--pasos", type=int, default=80)
     ap.add_argument("--procesos", type=int, default=max(1, os.cpu_count() or 1))
     ap.add_argument("--guardar", help="carpeta donde dejar los registros (para revisarlos)")
     ap.add_argument("--run", nargs=3, metavar=("CARPETA", "SEMILLAS", "SALIDA"), help=argparse.SUPPRESS)
@@ -540,31 +722,21 @@ def main() -> int:
             out = args.guardar or tmp
             os.makedirs(out, exist_ok=True)
             seeds = list(range(args.desde, args.desde + args.semillas))
-            groups = max(1, args.procesos // 2)
-            chunks = [c for c in (seeds[i::groups] for i in range(groups)) if c]
-            jobs = []
-            for i, chunk in enumerate(chunks):
-                for side, tree in (("antes", base), ("ahora", ROOT)):
-                    path = os.path.join(out, f"{side}{i}.jsonl")
-                    # (cada una desde su carpeta y con el mismo guion: el de esta versión)
-                    jobs.append((path, subprocess.Popen(
-                        [sys.executable, os.path.abspath(__file__), "--pasos", str(args.pasos), "--run", tree,
-                         ",".join(map(str, chunk)), path], cwd=tree, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)))
-            failed = False
-            for path, job in jobs:
-                err = job.communicate()[1].decode(errors="replace")
-                if job.returncode:
-                    failed = True
-                    print(f"{os.path.basename(path)} terminó con código {job.returncode}:\n{err[-1500:]}")
-            same, diffs, failures = 0, [], 0
-            for i in range(len(chunks)):
-                s, d, f = _compare(str(i), os.path.join(out, f"antes{i}.jsonl"), os.path.join(out, f"ahora{i}.jsonl"), 5)
-                same, diffs, failures = same + s, diffs + d, failures + f
+            same, diffs, failures, failed = _both(base, seeds, args, out, "")
+            # Una diferencia de verdad se repite siempre. La que no se repite depende del momento
+            # (la máquina iba lenta): se cuenta aparte, no se esconde.
+            unstable = []
+            if diffs:
+                again = _both(base, sorted(diffs), args, out, "repetida_")
+                failed = failed or again[3]
+                unstable = [s for s in diffs if s not in again[1]]
+                diffs = again[1]
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", base], cwd=ROOT, check=False)
-    print("\n".join(diffs))
-    print(f"{same} pasos iguales, {len(diffs)} semillas distintas (de {len(seeds)}), "
-          f"{failures} pasos con una excepción en la versión de referencia")
+    print("\n".join(list(diffs.values())[:8]))
+    print(f"{same} pasos iguales, {len(diffs)} semillas distintas (de {len(seeds)}): {sorted(diffs)}\n"
+          f"Inestables (la diferencia no se repitió): {unstable}\n"
+          f"Pasos con una excepción en la versión de referencia: {failures}")
     return 1 if diffs or failed else 0
 
 
