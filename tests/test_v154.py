@@ -287,9 +287,9 @@ def test_one_bad_setting_keeps_the_others(qapp, tmp_path, monkeypatch):
 
 
 def test_unsaved_changes_are_saved_when_windows_logs_off(ctrl, tmp_path, monkeypatch):
-    from pizarra_virtual import app as app_mod
+    from pizarra_virtual import controller_sessions
 
-    monkeypatch.setattr(app_mod, "documents_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(controller_sessions, "documents_dir", lambda: str(tmp_path))
     ov = _ov(ctrl)
     assert ctrl.save_recovery() is None  # sin cambios no guarda nada
     _drag(ov, [(100, 100), (200, 120), (300, 140)])

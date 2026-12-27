@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
 from pizarra_virtual import app as app_mod
-from pizarra_virtual import controller_captures
+from pizarra_virtual import controller_captures, controller_sessions
 from pizarra_virtual import autosave, render, session, winutil
 from pizarra_virtual.items import (
     ClearItem, DeleteItem, DuplicateItem, GroupItem, StrokeItem, TextEditItem, TextItem, TransformItem, resolve_items,
@@ -22,7 +22,7 @@ from pizarra_virtual.tools import Tool
 def docs(tmp_path, monkeypatch):
     folder = tmp_path / "Documentos"
     folder.mkdir()
-    monkeypatch.setattr(app_mod, "documents_dir", lambda: str(folder))
+    monkeypatch.setattr(controller_sessions, "documents_dir", lambda: str(folder))
     return folder
 
 

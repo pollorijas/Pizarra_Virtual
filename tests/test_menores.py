@@ -431,16 +431,16 @@ def test_ticking_does_not_count_a_button_already_held_as_a_click(ctrl, monkeypat
 
 
 def test_recovery_copies_accumulate_until_shown(ctrl, tmp_path, monkeypatch):
-    from pizarra_virtual import app as app_mod
+    from pizarra_virtual import controller_sessions
 
-    monkeypatch.setattr(app_mod, "documents_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(controller_sessions, "documents_dir", lambda: str(tmp_path))
     ov = _ov(ctrl)
     QTest.mousePress(ov, L, NOMOD, QPoint(100, 100))
     QTest.mouseMove(ov, QPoint(200, 120), 3)
     QTest.mouseRelease(ov, L, NOMOD, QPoint(200, 120))
     first = ctrl.save_recovery()
     ctrl.dirty = True  # otro cambio
-    monkeypatch.setattr(app_mod, "datetime", type("D", (), {"now": staticmethod(
+    monkeypatch.setattr(controller_sessions, "datetime", type("D", (), {"now": staticmethod(
         lambda: __import__("datetime").datetime(2030, 1, 1))}))
     second = ctrl.save_recovery()
     assert first and second and first != second
