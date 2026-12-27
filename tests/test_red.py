@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QSystemTrayIcon
 
 from pizarra_virtual import app as app_mod
-from pizarra_virtual import capture, controller_captures, controller_help, winutil
+from pizarra_virtual import capture, controller_captures, controller_help, templates, winutil
 from pizarra_virtual.items import CoverItem, ImageItem, StrokeItem, TextItem
 from pizarra_virtual.tools import BrushType, Tool
 
@@ -408,8 +408,8 @@ def test_b_key_cycles_every_brush(ctrl):
 
 def test_effects_and_template_show_a_hidden_board(ctrl):
     for go in (ctrl.toggle_spotlight, ctrl.toggle_show_keys, lambda: ctrl.show_curtain("left"),
-               lambda: ctrl.insert_template("venn2" if "venn2" in app_mod.templates.TEMPLATES
-                                            else next(iter(app_mod.templates.TEMPLATES)))):
+               lambda: ctrl.insert_template("venn2" if "venn2" in templates.TEMPLATES
+                                            else next(iter(templates.TEMPLATES)))):
         if ctrl.visible:
             ctrl.toggle_visible()
         go()
