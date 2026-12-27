@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import html
-import re
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
@@ -12,79 +11,19 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import icons, instruments
-from . import templates
+from . import icons
+from .toolbar_menus import ToolbarMenus
+from .toolbar_style import BTN, STYLE, scoped, touch_style
 from .tools import (
-    BACKGROUNDS, BASIC_TOOLS, BRUSH_LABELS, CURTAIN_SIDES, EXTRA_SHAPES, FILLABLE_SHAPES, MAIN_TOOLS, NOTE_COLORS, PALETTE,
-    PATTERNS, RECOGNIZABLE_TOOLS, STAMPS, TOOL_SPECS, UNSIZED_TOOLS, BrushType, Tool, color_name,
+    BACKGROUNDS, BASIC_TOOLS, BRUSH_LABELS, EXTRA_SHAPES, FILLABLE_SHAPES, MAIN_TOOLS, PALETTE,
+    PATTERNS, RECOGNIZABLE_TOOLS, TOOL_SPECS, UNSIZED_TOOLS, BrushType, Tool, color_name,
     palette_for,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
 
-STYLE = """
-#panel { background: rgba(30, 32, 37, 245); border: 1px solid #3b3f47; border-radius: 10px; }
-QToolButton { border: none; border-radius: 6px; background: transparent; color: #e6e8eb; padding: 2px; }
-QToolButton:hover { background: #3a3e47; }
-QToolButton:checked { background: #2f6fd1; }
-QToolButton#mode { font-weight: 600; text-align: left; padding: 4px 6px; background: #3a3e47; }
-QToolButton#mode:checked { background: #2f6fd1; }
-QToolButton#seg { font-size: 10px; font-weight: 600; padding: 2px 0px; background: #3a3e47; }
-QToolButton#seg:checked { background: #2f6fd1; }
-QToolButton::menu-indicator { image: none; }
-QLabel { color: #c9ccd1; font-size: 11px; }
-QLabel#title { color: #ffffff; font-weight: 600; font-size: 12px; }
-QLabel#section { color: #8f949c; font-size: 10px; font-weight: 600; }
-QToolButton:disabled { background: transparent; }
-QComboBox { background: #2a2d33; color: #e6e8eb; border: 1px solid #454a53; border-radius: 5px;
-            padding: 2px 6px; font-size: 11px; }
-QComboBox QAbstractItemView { background: #2a2d33; color: #e6e8eb; selection-background-color: #2f6fd1; }
-QSlider::groove:horizontal { height: 4px; background: #4a4e57; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #4f9cf9; border-radius: 2px; }
-QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: #e6e8eb; }
-QPushButton#swatch { border: 1px solid #5a5f69; border-radius: 4px; }
-QPushButton#swatch:hover { border: 2px solid #ffffff; }
-QPushButton#current { border: 1px solid #5a5f69; border-radius: 5px; font-size: 11px; font-weight: 600; }
-QMenu { background: #2a2d33; color: #e6e8eb; border: 1px solid #454a53; }
-QMenu::item { padding: 5px 18px; }
-QMenu::item:selected { background: #2f6fd1; }
-"""
-
-BTN = 32
 MIN_SCALE = 0.8  # lo mínimo que se reducen los botones para caber en pantallas muy bajas
-INSTRUMENT_KEYS = {"ruler": "I", "protractor": "Y", "compass": "Mayús+C"}  # (texto de los menús)
-# Modo táctil: además de los botones más grandes, letras, menús y deslizadores más cómodos para el dedo
-TOUCH_STYLE = """
-QLabel { font-size: 14px; }
-QLabel#title { font-size: 15px; }
-QLabel#section { font-size: 12px; }
-QComboBox { font-size: 14px; padding: 6px 8px; }
-QToolButton { font-size: 13px; }
-QToolButton#seg { font-size: 13px; }
-QSlider::groove:horizontal { height: 8px; border-radius: 4px; }
-QSlider::handle:horizontal { width: 26px; height: 26px; margin: -9px 0; border-radius: 13px; }
-QMenu { font-size: 15px; }
-QMenu::item { padding: 11px 26px; }
-"""
-
-
-def _touch_style(ratio: float) -> str:
-    """Estilo táctil; si la barra se redujo para caber, sus letras se reducen con los botones."""
-    if ratio >= 1:
-        return TOUCH_STYLE
-    return re.sub(r"(-?\d+)px", lambda m: f"{round(int(m[1]) * ratio)}px", TOUCH_STYLE)
-
-
-def _scoped(css: str) -> str:
-    """Limita el estilo oscuro a los controles de la barra (los que están dentro de «#panel»).
-
-    Los diálogos (guardar cambios, ayuda, eliminar página…) son hijos de la barra y heredarían
-    su letra clara sobre el fondo claro de Windows, y no se leerían. Los menús sí se mantienen
-    oscuros (también los que se abren fuera del panel).
-    """
-    return "\n".join("#panel " + line if line.startswith("Q") and not line.startswith("QMenu") else line
-                      for line in css.splitlines())
 
 
 class _Header(QWidget):
@@ -123,7 +62,7 @@ class Toolbar(QWidget):
         )
         self.ctrl = ctrl
         self.basic = ctrl.basic_toolbar  # barra básica (lo más usado) o avanzada (todo)
-        self._submenus: dict[str, QMenu] = {}
+        self.menus = ToolbarMenus(self)
         # Posición elegida por el usuario (arrastrando la barra). Los movimientos que hace el
         # programa (mantenerla dentro de la pantalla, Windows al quitar un monitor...) no la cambian.
         self._user_pos: QPoint | None = None
@@ -140,7 +79,7 @@ class Toolbar(QWidget):
         self.k = k
         self.btn = int(round(BTN * k))
         self.col_width = 3 * self.btn + 2 * 4
-        self.setStyleSheet(_scoped(STYLE + (_touch_style(k / ctrl.touch_scale) if ctrl.touch_mode and k > 1 else "")))
+        self.setStyleSheet(scoped(STYLE + (touch_style(k / ctrl.touch_scale) if ctrl.touch_mode and k > 1 else "")))
         self._shortcuts: list[QShortcut] = []
         self._color_css = ""
         self._sync_shape = None
@@ -195,221 +134,6 @@ class Toolbar(QWidget):
         menu.aboutToShow.connect(lambda m=menu: build_menu(m))
         b.setMenu(menu)
         return b
-
-    def build_shapes_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        groups = ((Tool.PENTAGON, Tool.HEXAGON, Tool.OCTAGON), (Tool.DIAMOND, Tool.STAR, Tool.ROUNDED_RECT),
-                  (Tool.AXES, Tool.DOUBLE_ARROW, Tool.CURVED_ARROW, Tool.BRACE))
-        for gi, group in enumerate(groups):
-            if gi:
-                menu.addSeparator()
-            for tool in group:
-                spec = TOOL_SPECS[tool]
-                act = menu.addAction(icons.icon(spec.icon), f"{spec.label}\t{spec.key}")
-                act.setCheckable(True)
-                act.setChecked(self.ctrl.tool == tool)
-                act.triggered.connect(lambda _c=False, t=tool: self.ctrl.set_tool(t))
-        return menu
-
-    def build_stamps_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        for kind, label in STAMPS.items():
-            act = menu.addAction(icons.icon("stamp_" + kind), label)
-            act.setCheckable(True)
-            act.setChecked(self.ctrl.tool == Tool.STAMP and self.ctrl.stamp_kind == kind)
-            act.triggered.connect(lambda _c=False, k=kind: self.ctrl.set_stamp_kind(k))
-        return menu
-
-    def build_timer_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        for minutes in (1, 2, 3, 5, 10, 15, 20, 30):
-            act = menu.addAction(f"{minutes} minuto{'s' if minutes > 1 else ''}")
-            act.triggered.connect(lambda _c=False, m=minutes: self.ctrl.start_timer(m * 60))
-        menu.addAction("Otro tiempo…").triggered.connect(lambda: self.ctrl.ask_timer())
-        menu.addSeparator()
-        menu.addAction("Cronómetro (cuenta hacia arriba)").triggered.connect(lambda: self.ctrl.start_stopwatch())
-        if self.ctrl.timer_visible:
-            menu.addAction("Cerrar el temporizador").triggered.connect(lambda: self.ctrl.hide_timer())
-        return menu
-
-    def build_notes_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        for key, (label, rgba) in NOTE_COLORS.items():
-            act = menu.addAction(icons.swatch_icon(rgba), f"Nota {label.lower()}")
-            act.setCheckable(True)
-            act.setChecked(self.ctrl.tool == Tool.NOTE and self.ctrl.note_color == key)
-            act.triggered.connect(lambda _c=False, k=key: self.ctrl.set_note_color(k))
-        return menu
-
-    def build_curtain_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        c = self.ctrl
-        for side, label in CURTAIN_SIDES.items():
-            act = menu.addAction(f"Cortina: {label.lower()}")
-            act.setCheckable(True)
-            act.setChecked(c.curtain_active and c.curtain_side == side)
-            act.triggered.connect(lambda _c=False, sd=side: c.show_curtain(sd))
-        if c.curtain_active:
-            menu.addSeparator()
-            menu.addAction("Quitar la cortina\tV").triggered.connect(lambda: c.toggle_curtain())
-        return menu
-
-    def build_instruments_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        c = self.ctrl
-        for kind, label in instruments.INSTRUMENTS.items():
-            act = menu.addAction(icons.icon(kind), f"{label}\t{INSTRUMENT_KEYS[kind]}")
-            act.setCheckable(True)
-            act.setChecked(c.instrument_visible(kind))
-            act.triggered.connect(lambda _c=False, k=kind: c.toggle_instrument(k))
-        if c.any_instrument:
-            menu.addSeparator()
-            menu.addAction("Quitar los instrumentos").triggered.connect(lambda: c.hide_instruments())
-        return menu
-
-    def _submenu(self, menu: QMenu, key: str, title: str, build, icon_name: str | None = None) -> None:
-        """Añade un submenú que se rehace al abrirlo (se crea una vez y se reutiliza)."""
-        sub = self._submenus.get(key)
-        if sub is None:
-            sub = QMenu(title, self)
-            if icon_name:
-                sub.setIcon(icons.icon(icon_name))
-            sub.aboutToShow.connect(lambda m=sub: build(m))
-            self._submenus[key] = sub
-        menu.addMenu(sub)
-
-    def _choices_menu(self, menu: QMenu, options: dict, current: str, choose) -> QMenu:
-        menu.clear()
-        for key, label in options.items():
-            act = menu.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(current == key)
-            act.triggered.connect(lambda _c=False, k=key: choose(k))
-        return menu
-
-    def _check(self, menu: QMenu, icon_name: str, text: str, checked: bool, slot) -> None:
-        act = menu.addAction(icons.icon(icon_name), text)
-        act.setCheckable(True)
-        act.setChecked(checked)
-        act.triggered.connect(lambda _c=False: slot())
-
-    def build_options_menu(self, menu: QMenu | None = None) -> QMenu:
-        """Opciones de la herramienta actual (barra básica)."""
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        c = self.ctrl
-
-        def check(text: str, checked: bool, slot) -> None:
-            act = menu.addAction(text)
-            act.setCheckable(True)
-            act.setChecked(checked)
-            act.triggered.connect(lambda on: slot(on))
-
-        menu.addAction(TOOL_SPECS[c.tool].label).setEnabled(False)
-        menu.addSeparator()
-        if c.tool == Tool.BRUSH:
-            for bt, label in BRUSH_LABELS.items():
-                check(f"Pincel: {label}", c.brush_type == bt, lambda _on, b=bt: c.set_brush_type(b))
-            menu.addSeparator()
-        if c.tool in RECOGNIZABLE_TOOLS:
-            check("Formas perfectas\tG", c.recognize_shapes, c.set_recognize_shapes)
-        if c.tool in FILLABLE_SHAPES:
-            check("Relleno\tR", c.fill_shapes, c.set_fill)
-        if c.tool in (Tool.TEXT, Tool.NOTE):
-            check("Negrita", c.text_bold, c.set_text_bold)
-        if TOOL_SPECS[c.tool].has_opacity:
-            menu.addSeparator()
-            now = int(c.opacity_for(c.tool))
-            for value in sorted({100, 75, 50, 25, now}, reverse=True):
-                check(f"Opacidad: {value} %", value == now, lambda _on, v=value: c.set_opacity(v))
-        return menu
-
-    def _has_options(self) -> bool:
-        tool = self.ctrl.tool
-        return (TOOL_SPECS[tool].has_opacity or tool in RECOGNIZABLE_TOOLS or tool in FILLABLE_SHAPES
-                or tool in (Tool.TEXT, Tool.NOTE))
-
-    def build_page_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        c = self.ctrl
-        menu.addAction(f"Página {c.page_index + 1} de {len(c.pages)}").setEnabled(False)
-        menu.addSeparator()
-        menu.addAction(icons.icon("page_add"), "Página nueva\tN").triggered.connect(lambda: c.new_page())
-        menu.addAction(icons.icon("trash"), "Eliminar esta página…").triggered.connect(lambda: c.confirm_delete_page())
-        return menu
-
-    def build_basic_menu(self, menu: QMenu | None = None) -> QMenu:
-        """Menú «Más» de la barra básica: todo lo que la barra avanzada muestra con botones."""
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        c = self.ctrl
-        self._submenu(menu, "bg", "Fondo de la pizarra",
-                      lambda m: self._choices_menu(m, BACKGROUNDS, c.background, c.set_background))
-        self._submenu(menu, "pattern", "Pauta",
-                      lambda m: self._choices_menu(m, PATTERNS, c.pattern, c.set_pattern))
-        menu.addSeparator()
-        for tool in (Tool.LINE, Tool.ARROW):
-            spec = TOOL_SPECS[tool]
-            self._check(menu, spec.icon, f"{spec.label}\t{spec.key}", c.tool == tool, lambda t=tool: c.set_tool(t))
-        self._submenu(menu, "shapes", "Más figuras", self.build_shapes_menu, "shapes_more")
-        self._submenu(menu, "stamps", "Sellos", self.build_stamps_menu, "stamp")
-        self._submenu(menu, "templates", "Plantillas", self.build_templates_menu, "templates")
-        self._submenu(menu, "instruments", "Regla, transportador y compás", self.build_instruments_menu, "ruler")
-        spec = TOOL_SPECS[Tool.SELECT]
-        self._check(menu, spec.icon, "Seleccionar y mover\tA", c.tool == Tool.SELECT,
-                    lambda: c.set_tool(Tool.SELECT))
-        menu.addAction(icons.icon("paste"), "Pegar imagen o texto\tCtrl+V").triggered.connect(lambda: c.paste())
-        menu.addSeparator()
-        self._check(menu, "spotlight", "Foco\tF", c.spotlight, c.toggle_spotlight)
-        self._submenu(menu, "curtain", "Cortina", self.build_curtain_menu, "curtain")
-        spec = TOOL_SPECS[Tool.COVER]
-        self._check(menu, spec.icon, "Tapar zona\tH", c.tool == Tool.COVER, lambda: c.set_tool(Tool.COVER))
-        self._check(menu, "highlight", "Resaltar cursor y clics\tM", c.highlight, c.toggle_highlight)
-        self._check(menu, "keys", "Mostrar teclas pulsadas\tCtrl+Alt+K", c.show_keys, c.toggle_show_keys)
-        self._submenu(menu, "timer", "Temporizador", self.build_timer_menu, "timer")
-        self._check(menu, "zoom", "Zoom\tZ", c.zoom_active, c.toggle_zoom)
-        menu.addSeparator()
-        pages = menu.addAction(f"Página {c.page_index + 1} de {len(c.pages)}")
-        pages.setEnabled(False)
-        prev_act = menu.addAction(icons.icon("page_prev"), "Página anterior\tRePág")
-        prev_act.setEnabled(c.page_index > 0)
-        prev_act.triggered.connect(lambda: c.prev_page())
-        next_act = menu.addAction(icons.icon("page_next"), "Página siguiente\tAvPág")
-        next_act.setEnabled(c.page_index < len(c.pages) - 1)
-        next_act.triggered.connect(lambda: c.next_page())
-        menu.addAction(icons.icon("page_add"), "Página nueva\tN").triggered.connect(lambda: c.new_page())
-        menu.addSeparator()
-        capture = self.capture_btn.menu()
-        capture.setTitle("Captura de pantalla y recortar zona")
-        capture.setIcon(icons.icon("camera"))
-        menu.addMenu(capture)
-        session = self.folder_btn.menu()
-        session.setTitle("Sesión y PDF")
-        session.setIcon(icons.icon("file"))
-        menu.addMenu(session)
-        help_menu = self.help_btn.menu()
-        help_menu.setTitle("Ayuda")
-        help_menu.setIcon(icons.icon("help"))
-        menu.addMenu(help_menu)
-        menu.addSeparator()
-        menu.addAction(icons.icon("options"), "Barra avanzada (todas las opciones)").triggered.connect(
-            lambda: c.set_basic_toolbar(False))
-        return menu
-
-    def build_templates_menu(self, menu: QMenu | None = None) -> QMenu:
-        menu = menu if menu is not None else QMenu(self)
-        menu.clear()
-        for key, (label, _fn) in templates.TEMPLATES.items():
-            act = menu.addAction(label)
-            act.triggered.connect(lambda _c=False, k=key: self.ctrl.insert_template(k))
-        return menu
 
     def _build(self) -> None:
         outer = QVBoxLayout(self)
@@ -558,12 +282,12 @@ class Toolbar(QWidget):
             self.tool_group.addButton(b)
             self.tool_buttons[tool] = b
         self.more_shapes_btn = self._menu_button("shapes_more", "Más figuras: polígonos, rombo, estrella, ejes,\n"
-                                                                 "flecha doble, flecha curva, llave…", self.build_shapes_menu)
+                                                                 "flecha doble, flecha curva, llave…", self.menus.build_shapes_menu)
         self.stamp_btn = self._menu_button("stamp", "Sellos: ✔, ✘, estrella, carita, números, ?  [S]",
-                                           self.build_stamps_menu)
+                                           self.menus.build_stamps_menu)
         self.templates_btn = self._menu_button("templates", "Plantillas: mapa conceptual, línea de tiempo,\n"
                                                             "diagramas de Venn, tablas, esquema de redacción…",
-                                               self.build_templates_menu, checkable=False)
+                                               self.menus.build_templates_menu, checkable=False)
         spec = TOOL_SPECS[Tool.SELECT]
         self.select_btn = self._tool_button(spec.icon, "Seleccionar y mover  [A]\nClic en algo o arrastra un lazo; "
                                                        "arrastra para mover, la esquina para cambiar el tamaño.\n"
@@ -573,20 +297,20 @@ class Toolbar(QWidget):
         self.tool_group.addButton(self.select_btn)
         self.tool_buttons[Tool.SELECT] = self.select_btn
         self.timer_btn = self._menu_button("timer", "Temporizador en pantalla (cuenta regresiva o cronómetro)",
-                                           self.build_timer_menu, checkable=False)
+                                           self.menus.build_timer_menu, checkable=False)
         self.paste_btn = self._tool_button("paste", "Pegar una imagen o un texto copiado  [Ctrl+V]")
         self.paste_btn.clicked.connect(lambda: c.paste())
         self.note_btn = self._menu_button("note", "Nota adhesiva  [O]: haz clic donde quieras pegarla y escribe.\n"
-                                                  "Elige aquí el color del papel.", self.build_notes_menu)
+                                                  "Elige aquí el color del papel.", self.menus.build_notes_menu)
         self.instruments_btn = self._menu_button(
             "ruler", "Instrumentos de geometría: regla [I], transportador [Y] y compás [Mayús+C].\n"
                      "Arrástralos para moverlos; el botón azul los gira. Un trazo que empieza\n"
                      "junto a la regla sale recto; el compás dibuja al girar la punta del lápiz.",
-            self.build_instruments_menu)
+            self.menus.build_instruments_menu)
         # Barra básica: un solo botón con lo demás (fondo, pauta, figuras, presentación, páginas…)
         self.more_btn = self._menu_button("more", "Más: fondo y pauta de la pizarra, más figuras, presentación\n"
                                                   "(foco, cortina, temporizador, zoom), páginas, capturas y sesión",
-                                          self.build_basic_menu)
+                                          self.menus.build_basic_menu)
 
         # Opciones de la herramienta
         self.brush_combo = QComboBox()
@@ -646,7 +370,7 @@ class Toolbar(QWidget):
         # Barra básica: opciones de la herramienta (la avanzada las muestra directamente)
         self.opts_btn = self._menu_button("options", "Opciones de la herramienta: tipo de pincel, formas\n"
                                                      "perfectas, relleno, negrita y opacidad",
-                                          self.build_options_menu, checkable=False)
+                                          self.menus.build_options_menu, checkable=False)
         self.opts_btn.setFixedHeight(int(26 * self.k))
 
         # Grosor y opacidad
@@ -682,11 +406,11 @@ class Toolbar(QWidget):
                                                        "Clic derecho o Mayús+F: círculo o rectángulo", checkable=True)
         self.spot_btn.clicked.connect(lambda: c.toggle_spotlight())
         self.spot_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.spot_btn.customContextMenuRequested.connect(self._spotlight_menu)
+        self.spot_btn.customContextMenuRequested.connect(self.menus.show_spotlight_menu)
         self.curtain_btn = self._menu_button("curtain", "Cortina: tapa la pantalla y se descubre poco a poco\n"
                                                          "desde arriba, abajo, la izquierda o la derecha.\n"
                                                          "[V] quitar/poner · [Mayús+V] cambiar de lado ·\n"
-                                                         "arrástrala o usa las flechas", self.build_curtain_menu)
+                                                         "arrástrala o usa las flechas", self.menus.build_curtain_menu)
         spec = TOOL_SPECS[Tool.COVER]
         self.cover_btn = self._tool_button(spec.icon, "Tapar zona  [H]: arrastra para tapar una parte (p. ej. las\n"
                                                       "respuestas); un clic sobre ella la descubre.", checkable=True)
@@ -713,7 +437,7 @@ class Toolbar(QWidget):
 
         # Barra básica: «1/3» entre las flechas, con el menú de la página
         self.page_btn = self._menu_button("page_add", "Página actual y total: añadir o eliminar páginas",
-                                          self.build_page_menu, checkable=False)
+                                          self.menus.build_page_menu, checkable=False)
         self.page_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
         # Acciones
@@ -867,28 +591,6 @@ class Toolbar(QWidget):
 
     # ------------------------------------------------------------------ acciones
 
-    def build_spotlight_menu(self) -> QMenu:
-        """Menú con la forma del foco (clic derecho sobre el botón del foco)."""
-        from .app import SPOTLIGHT_SHAPES
-
-        menu = QMenu(self)
-        for key, label in SPOTLIGHT_SHAPES.items():
-            act = menu.addAction(f"Foco: {label.lower()}")
-            act.setCheckable(True)
-            act.setChecked(self.ctrl.spotlight_shape == key)
-            act.triggered.connect(lambda _c=False, k=key: self._choose_spotlight_shape(k))
-        return menu
-
-    def _choose_spotlight_shape(self, key: str) -> None:
-        self.ctrl.set_spotlight_shape(key)
-        if not self.ctrl.spotlight:
-            self.ctrl.toggle_spotlight()
-
-    def _spotlight_menu(self, pos) -> None:
-        menu = self.build_spotlight_menu()
-        menu.exec(self.spot_btn.mapToGlobal(pos))
-        menu.deleteLater()  # (se crea uno en cada clic derecho: no se acumulan)
-
     def pick_color(self) -> None:
         dlg_color = QColorDialog.getColor(self.ctrl.color, self, "Elegir color")
         if dlg_color.isValid():
@@ -1038,7 +740,7 @@ class Toolbar(QWidget):
             self.draw_btn.setChecked(c.visible and c.drawing)
             self.mouse_btn.setChecked(c.visible and not c.drawing)
             self.hide_btn.setChecked(not c.visible)
-            self.opts_btn.setEnabled(self._has_options())
+            self.opts_btn.setEnabled(self.menus.has_options())
             # (de la página 100 en adelante no caben los dos números: solo el actual; el total, al pulsarlo)
             pages = f"{c.page_index + 1}/{len(c.pages)}"
             fits = self.page_btn.fontMetrics().horizontalAdvance(pages) <= self.page_btn.width() - 2
@@ -1163,3 +865,36 @@ class Toolbar(QWidget):
                 and QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton):
             self._user_pos = self.pos()
             self._save_timer.start()  # se guarda al terminar de arrastrar, no en cada píxel
+
+    # ------------------------------------------------------------------ puentes temporales
+    # (nombres de antes de repartir la clase, para las pruebas y el manual; se quitan al final)
+
+    def build_shapes_menu(self) -> QMenu:
+        return self.menus.build_shapes_menu()
+
+    def build_timer_menu(self) -> QMenu:
+        return self.menus.build_timer_menu()
+
+    def build_notes_menu(self) -> QMenu:
+        return self.menus.build_notes_menu()
+
+    def build_curtain_menu(self) -> QMenu:
+        return self.menus.build_curtain_menu()
+
+    def build_instruments_menu(self) -> QMenu:
+        return self.menus.build_instruments_menu()
+
+    def build_options_menu(self) -> QMenu:
+        return self.menus.build_options_menu()
+
+    def build_page_menu(self) -> QMenu:
+        return self.menus.build_page_menu()
+
+    def build_basic_menu(self) -> QMenu:
+        return self.menus.build_basic_menu()
+
+    def build_templates_menu(self) -> QMenu:
+        return self.menus.build_templates_menu()
+
+    def build_spotlight_menu(self) -> QMenu:
+        return self.menus.build_spotlight_menu()
