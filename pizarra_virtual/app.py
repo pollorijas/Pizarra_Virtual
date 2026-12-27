@@ -2,11 +2,9 @@
 sesiones, capturas, bandeja del sistema y atajos."""
 from __future__ import annotations
 
-import html
 import json
 import logging
 import os
-import sys
 import uuid
 from datetime import datetime
 
@@ -15,12 +13,14 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QImage, QPainter
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon,
-    QTextBrowser, QVBoxLayout,
+    QApplication, QDialog, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon,
 )
 from shiboken6 import isValid
 
 from . import __version__, autosave, capture, icons, instruments, keyview, render, session, touchcontact, winutil
+from .controller_help import Help
+from .controller_part import forward
+from .controller_tray import TrayIcon
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
 from . import templates
 from .items import (
@@ -47,9 +47,7 @@ BASIC_TOOLBAR_BELOW = 900  # px: en pantallas más bajas la barra empieza en su 
 
 SPOTLIGHT_MIN, SPOTLIGHT_MAX, SPOTLIGHT_DEFAULT = 60, 600, 170
 SPOTLIGHT_SHAPES = {"circle": "Círculo", "rect": "Rectángulo"}
-MANUAL_NAME = "Manual de usuario.pdf"
 PDF_SCALE, PDF_MAX_SIDE = 2.0, 3000  # resolución de las páginas del PDF
-NOTICE_BOX_MS = 15000  # sin bandeja del sistema, el aviso de error se cierra solo
 
 
 def screen_key(screen) -> str:
@@ -73,24 +71,30 @@ def documents_dir() -> str:
     return path
 
 
-def manual_path() -> str | None:
-    """El manual va junto al ejecutable (zip de la versión) o en dist/ al compilar."""
-    here = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-    for folder in (here, os.path.join(os.path.dirname(here), "dist")):
-        path = os.path.join(folder, MANUAL_NAME)
-        if os.path.isfile(path):
-            return path
-    return None
-
-
 class Controller(QObject):
     state_changed = Signal()
+
+    # Nombres que en realidad están en las partes del controlador (ver ``ControllerPart``)
+    build_help_dialog = forward("help")
+    show_help = forward("help")
+    open_manual = forward("help")
+    tray = forward("tray_icon")
+    notify = forward("tray_icon")
+    _build_tray = forward("tray_icon")
+    _update_tray = forward("tray_icon")
+    _on_message_clicked = forward("tray_icon")
+    # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
                  enable_hotkeys: bool = True, enable_tray: bool = True):
         super().__init__()
         self.app = app
         self.settings = settings or QSettings("PizarraVirtual", "PizarraVirtual")
+
+        # Partes (cada una con sus datos)
+        self.help = Help(self)
+        self.tray_icon = TrayIcon(self, enable_tray)
+        # ---- fin de las partes
 
         # Páginas (cada una con su historial, fondo y pauta)
         self.pages: list[Page] = [Page()]
@@ -157,7 +161,6 @@ class Controller(QObject):
         self._key_watcher = keyview.KeyWatcher()
         self._crop: dict | None = None  # recorte en curso: destino y estado a restaurar
         self._timer_was_visible = False  # (el temporizador se oculta durante las capturas)
-        self._message_is_capture = False  # el último aviso es de una captura (clic: abre la carpeta)
         self._rebuild_pending = False
         self._touch_contacts = touchcontact.install()  # tamaño real de los toques (palma)
 
@@ -165,7 +168,6 @@ class Controller(QObject):
                                             self._on_autosave_error, self)
         self.toolbar = Toolbar(self)
         self.hotkeys = GlobalHotkeys(self) if enable_hotkeys else None
-        self._tray_wanted = enable_tray
         self.tray = self._build_tray() if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
 
         for s in QGuiApplication.screens():
@@ -1953,138 +1955,6 @@ class Controller(QObject):
 
     # ================================================================== bandeja / ayuda
 
-    def _build_tray(self) -> QSystemTrayIcon:
-        tray = QSystemTrayIcon(icons.app_icon(), self)
-        tray.setToolTip(f"Pizarra Virtual {__version__}")
-        menu = QMenu()
-        self._tray_draw = QAction("Modo dibujo\tCtrl+Alt+D", menu, checkable=True)
-        self._tray_draw.triggered.connect(lambda c: self.set_drawing(c))
-        self._tray_visible = QAction("Mostrar pizarra\tCtrl+Alt+H", menu, checkable=True)
-        self._tray_visible.triggered.connect(lambda _c: self.toggle_visible())
-        self._tray_spot = QAction("Foco\tCtrl+Alt+F", menu, checkable=True)
-        self._tray_spot.triggered.connect(lambda _c: self.toggle_spotlight())
-        self._tray_spot_rect = QAction("Foco rectangular\tShift+F", menu, checkable=True)
-        self._tray_spot_rect.triggered.connect(lambda on: self.set_spotlight_shape("rect" if on else "circle"))
-        self._tray_highlight = QAction("Resaltar cursor y clics\tCtrl+Alt+M", menu, checkable=True)
-        self._tray_highlight.triggered.connect(lambda _c: self.toggle_highlight())
-        self._tray_keys = QAction("Mostrar teclas pulsadas\tCtrl+Alt+K", menu, checkable=True)
-        self._tray_keys.triggered.connect(lambda _c: self.toggle_show_keys())
-        self._tray_touch = QAction("Modo táctil (botones grandes)", menu, checkable=True)
-        self._tray_touch.triggered.connect(lambda c: self.set_touch_mode(c))
-        self._tray_basic = QAction("Barra básica (menos opciones)", menu, checkable=True)
-        self._tray_basic.triggered.connect(lambda c: self.set_basic_toolbar(c))
-        for act in (self._tray_draw, self._tray_visible, self._tray_spot, self._tray_spot_rect, self._tray_highlight,
-                    self._tray_keys, self._tray_touch, self._tray_basic):
-            menu.addAction(act)
-        zoom_act = QAction("Zoom de pantalla\tCtrl+Alt+Z", menu)
-        zoom_act.triggered.connect(self.toggle_zoom)
-        menu.addAction(zoom_act)
-        menu.addSeparator()
-        cap_menu = self.build_capture_menu(menu, icon_color="#444444")
-        cap_menu.setTitle("Captura de pantalla")
-        cap_menu.setIcon(icons.icon("camera", "#444444"))
-        menu.addMenu(cap_menu)
-        file_menu = self.build_file_menu(menu, icon_color="#444444")
-        file_menu.setTitle("Sesión y PDF")
-        menu.addMenu(file_menu)
-        clear = QAction("Borrar todo", menu)
-        clear.triggered.connect(self.clear_all)
-        menu.addAction(clear)
-        menu.addSeparator()
-        help_act = QAction("Ayuda y atajos…", menu)
-        help_act.triggered.connect(self.show_help)
-        menu.addAction(help_act)
-        manual_act = QAction("Manual de usuario", menu)
-        manual_act.triggered.connect(self.open_manual)
-        menu.addAction(manual_act)
-        quit_act = QAction("Salir", menu)
-        quit_act.triggered.connect(self.quit)
-        menu.addAction(quit_act)
-        tray.setContextMenu(menu)
-        self._tray_menu = menu
-        tray.activated.connect(self._on_tray_activated)
-        tray.messageClicked.connect(self._on_message_clicked)
-        return tray
-
-    def _update_tray(self) -> None:
-        if self.tray is None:
-            return
-        self._tray_draw.setChecked(self.drawing and self.visible)
-        self._tray_visible.setChecked(self.visible)
-        self._tray_spot.setChecked(self.spotlight)
-        self._tray_spot_rect.setChecked(self.spotlight_shape == "rect")
-        self._tray_highlight.setChecked(self.highlight)
-        self._tray_keys.setChecked(self.show_keys)
-        self._tray_touch.setChecked(self.touch_mode)
-        self._tray_basic.setChecked(self.basic_toolbar)
-
-    def _on_tray_activated(self, reason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.toggle_drawing()
-
-    def _on_message_clicked(self) -> None:
-        if self._message_is_capture and self.last_capture:  # (solo el aviso de una captura)
-            self.open_captures_folder()
-
-    def notify(self, title: str, message: str, error: bool = False, capture: bool = False) -> None:
-        """Aviso en un globo junto al reloj. ``capture``: al hacer clic se abre la carpeta."""
-        self._message_is_capture = capture
-        if self.tray is not None and self.tray.isVisible():
-            icon = QSystemTrayIcon.MessageIcon.Critical if error else QSystemTrayIcon.MessageIcon.Information
-            self.tray.showMessage(title, message, icon, 4000)
-            return
-        log.info("%s: %s", title, message)
-        if error and self._tray_wanted and not self._shutting_down:
-            # Sin bandeja del sistema los errores no se pueden perder en el registro: cuadro que
-            # no bloquea, siempre encima, y que se cierra solo
-            box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok,
-                              self.toolbar)
-            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            box.setModal(False)
-            box.show()
-            QTimer.singleShot(NOTICE_BOX_MS, box.close)
-
-    def build_help_dialog(self) -> QDialog:
-        """Ayuda con desplazamiento: siempre cabe en la pantalla (en un notebook de 1366x768 la
-        tabla de atajos es más alta que la pantalla y el botón «Aceptar» quedaba fuera)."""
-        dlg = QDialog(self.toolbar)
-        dlg.setWindowTitle("Pizarra Virtual — ayuda")
-        layout = QVBoxLayout(dlg)
-        view = QTextBrowser(dlg)
-        view.setOpenExternalLinks(False)
-        folder = os.path.join(capture.pictures_dir(), capture.CAPTURES_FOLDER_NAME)  # (sin crearla)
-        view.setHtml(HELP_HTML.format(version=__version__, folder=html.escape(folder)))
-        layout.addWidget(view)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
-        buttons.accepted.connect(dlg.accept)
-        layout.addWidget(buttons)
-        screen = self.toolbar.screen() or QGuiApplication.primaryScreen()
-        avail = screen.availableGeometry()
-        w = min(640, int(avail.width() * 0.9))
-        view.document().setTextWidth(w - 50)
-        h = min(int(view.document().size().height()) + 90, int(avail.height() * 0.85))
-        dlg.resize(w, max(240, h))
-        dlg.move(avail.center().x() - dlg.width() // 2, avail.center().y() - dlg.height() // 2)
-        return dlg
-
-    def show_help(self) -> None:
-        dlg = self.build_help_dialog()
-        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # (no se acumula uno por cada F1)
-        dlg.exec()
-
-    def open_manual(self) -> None:
-        path = manual_path()
-        if path is None:
-            self._error("Manual de usuario",
-                        f"No se encontró «{MANUAL_NAME}» junto al programa.\n"
-                        "Está incluido en el archivo .zip de cada versión publicada.")
-            return
-        try:
-            winutil.open_file(path)
-        except Exception as exc:  # pragma: no cover
-            self._error("Manual de usuario", str(exc))
-
     # ================================================================== ajustes
 
     def _load_settings(self) -> None:
@@ -2195,57 +2065,3 @@ class Controller(QObject):
         if self._basic_chosen:
             s.setValue("basic_toolbar", "true" if self.basic_toolbar else "false")
         s.sync()
-
-
-HELP_HTML = """
-<h3>Pizarra Virtual {version}</h3>
-<p>Dibuja encima de cualquier ventana. Pulsa <b>Ctrl+Alt+D</b> para alternar entre
-<i>Dibujando</i> y <i>Ratón libre</i> (los clics llegan a las ventanas de debajo).
-El <b>Manual de usuario</b> (PDF) explica todas las funciones.</p>
-<table cellspacing="0" cellpadding="2">
-<tr><td colspan="2"><b>Atajos globales</b> (desde cualquier aplicación)</td></tr>
-<tr><td><b>Ctrl+Alt+D</b></td><td>Activar / desactivar el dibujo</td></tr>
-<tr><td><b>Ctrl+Alt+H</b></td><td>Ocultar la pizarra / volver a como estaba</td></tr>
-<tr><td><b>Ctrl+Alt+Z</b></td><td>Zoom de la zona bajo el cursor</td></tr>
-<tr><td><b>Ctrl+Alt+F</b></td><td>Foco (oscurece todo menos el cursor)</td></tr>
-<tr><td><b>Ctrl+Alt+M</b></td><td>Resaltar el cursor y los clics</td></tr>
-<tr><td><b>Ctrl+Alt+K</b></td><td>Mostrar en pantalla los atajos que se pulsan</td></tr>
-<tr><td><b>Ctrl+Alt+R</b></td><td>Recortar una zona de la pantalla</td></tr>
-<tr><td><b>Ctrl+Alt+S</b> / <b>+Shift</b></td><td>Captura con / sin trazado</td></tr>
-<tr><td colspan="2"><br><b>Herramientas</b> (en modo dibujo)</td></tr>
-<tr><td><b>1</b> … <b>5</b></td><td>Pincel, Lápiz, Pluma, Destacador, Goma</td></tr>
-<tr><td><b>6</b> … <b>0</b></td><td>Rectángulo, Elipse, Triángulo, Línea, Flecha</td></tr>
-<tr><td><b>T</b> / <b>L</b></td><td>Texto / Puntero láser con tinta temporal</td></tr>
-<tr><td><b>P</b> · <b>D</b> · <b>E</b> · <b>Q</b></td><td>Polígonos · Rombo · Estrella · Rectángulo redondeado</td></tr>
-<tr><td><b>J</b> · <b>W</b> · <b>U</b> · <b>K</b></td><td>Ejes · Flecha doble · Flecha curva · Llave</td></tr>
-<tr><td><b>S</b></td><td>Sellos (otra vez S: siguiente sello) · Plantillas: botón de la barra</td></tr>
-<tr><td><b>A</b> · <b>G</b> · <b>Ctrl+V</b></td><td>Seleccionar y mover · Formas perfectas · Pegar imagen o texto</td></tr>
-<tr><td><b>O</b> · <b>H</b> · <b>X</b></td><td>Nota adhesiva · Tapar zona (clic: descubrir) · Recortar zona</td></tr>
-<tr><td><b>I</b> · <b>Y</b> · <b>Mayús+C</b></td><td>Regla · Transportador · Compás (otra vez: quitarlo)</td></tr>
-<tr><td><b>Ctrl+A</b> · <b>Ctrl+D</b> · <b>Supr</b></td><td>Seleccionar todo · Duplicar · Eliminar lo seleccionado</td></tr>
-<tr><td><b>B</b> · <b>R</b> · <b>C</b></td><td>Tipo de pincel · Relleno de figuras · Color</td></tr>
-<tr><td><b>+ / -</b> o rueda</td><td>Grosor (tamaño de letra con Texto)</td></tr>
-<tr><td><b>Mayús + rueda</b></td><td>Opacidad</td></tr>
-<tr><td><b>Ctrl+Z / Ctrl+Y</b> · <b>Supr</b></td><td>Deshacer / rehacer · Borrar la página</td></tr>
-<tr><td colspan="2"><br><b>Presentación</b></td></tr>
-<tr><td><b>F</b> · <b>V</b> · <b>M</b></td><td>Foco · Cortina · Resaltar cursor y clics</td></tr>
-<tr><td><b>Mayús+V</b> · <b>flechas</b></td><td>Cortina desde otro lado · Mover el borde de la cortina</td></tr>
-<tr><td><b>Alt + rueda</b></td><td>Tamaño del foco</td></tr>
-<tr><td><b>Mayús+F</b></td><td>Foco en círculo o en rectángulo</td></tr>
-<tr><td><b>Z</b> · <b>Esc</b></td><td>Zoom · Salir del zoom o pasar a «Ratón libre»</td></tr>
-<tr><td colspan="2"><br><b>Páginas y archivos</b></td></tr>
-<tr><td><b>AvPág / RePág</b> · <b>N</b></td><td>Página siguiente / anterior · Página nueva</td></tr>
-<tr><td><b>Ctrl+S</b> · <b>Ctrl+O</b> · <b>Ctrl+N</b> · <b>Ctrl+P</b></td><td>Guardar · Abrir · Nueva sesión · Exportar a PDF</td></tr>
-<tr><td colspan="2"><br><b>Escribiendo texto</b>: Intro = nueva línea · Esc o clic fuera = terminar ·
-Ctrl+V = pegar · flechas, Inicio y Fin = mover el cursor<br>
-<b>Pantalla táctil</b>: un dedo dibuja · toque con dos dedos = deshacer · con tres = rehacer ·
-con zoom, pellizcar acerca y aleja<br>
-<b>Clic sobre un texto ya escrito</b> = editarlo (arrástralo para moverlo)<br>
-<b>Barra básica</b> (lo más usado; lo demás en el botón ⋯) o <b>avanzada</b> (todo): botón
-«Más opciones» o el de los deslizadores<br>
-<b>Regla y transportador</b>: arrástralos para moverlos; el botón azul los gira (rueda: 1°).
-Un trazo que empieza junto a su borde sale recto (o sigue el arco) ·
-<b>Compás</b>: arrastra la pata amarilla para abrirlo y gira la punta del lápiz para dibujar</td></tr>
-</table>
-<p>Las capturas se guardan en:<br><code>{folder}</code></p>
-"""

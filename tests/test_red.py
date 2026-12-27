@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QSystemTrayIcon
 
 from pizarra_virtual import app as app_mod
-from pizarra_virtual import capture, winutil
+from pizarra_virtual import capture, controller_help, winutil
 from pizarra_virtual.items import CoverItem, ImageItem, StrokeItem, TextItem
 from pizarra_virtual.tools import BrushType, Tool
 
@@ -206,10 +206,10 @@ def test_manual_opens_or_says_it_is_missing(ctrl, monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: seen.append(title))
     monkeypatch.setattr(winutil, "open_file", lambda path: seen.append(path))
-    monkeypatch.setattr(app_mod, "manual_path", lambda: None)
+    monkeypatch.setattr(controller_help, "manual_path", lambda: None)
     ctrl.open_manual()
     assert seen == ["Manual de usuario"]
-    monkeypatch.setattr(app_mod, "manual_path", lambda: "manual.pdf")
+    monkeypatch.setattr(controller_help, "manual_path", lambda: "manual.pdf")
     ctrl.open_manual()
     assert seen[-1] == "manual.pdf"
 
