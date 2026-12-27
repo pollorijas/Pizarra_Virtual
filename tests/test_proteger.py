@@ -10,6 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
 from pizarra_virtual import app as app_mod
+from pizarra_virtual import controller_captures
 from pizarra_virtual import autosave, render, session, winutil
 from pizarra_virtual.items import (
     ClearItem, DeleteItem, DuplicateItem, GroupItem, StrokeItem, TextEditItem, TextItem, TransformItem, resolve_items,
@@ -340,11 +341,11 @@ def test_capture_does_not_show_what_was_hidden(ctrl, qapp, monkeypatch, hidden):
         img.fill(QColor("white"))
         return img
 
-    monkeypatch.setattr(app_mod.capture, "grab_screen", grab)
+    monkeypatch.setattr(controller_captures.capture, "grab_screen", grab)
     if hidden:
         ctrl.toggle_visible()
     ctrl.capture(True)
-    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 200)
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 200)
     img = QImage(ctrl.last_capture)
     scale = img.width() / ov.width()
     assert (img.pixelColor(int(120 * scale), int(100 * scale)) == QColor("white")) is hidden

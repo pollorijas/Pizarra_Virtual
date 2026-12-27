@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QMessageBox
 
-from pizarra_virtual import app as app_mod
+from pizarra_virtual import controller_captures
 from pizarra_virtual.tools import (
     DEFAULT_COLOR, PALETTE, PALETTE_DARK, PALETTE_PAPER, BrushType, Tool, adapt_color, color_name, palette_for,
 )
@@ -191,9 +191,9 @@ def _zoom(ctrl, monkeypatch):
         img.fill(QColor("white"))
         return img
 
-    monkeypatch.setattr(app_mod.capture, "grab_screen", grab)
+    monkeypatch.setattr(controller_captures.capture, "grab_screen", grab)
     ctrl.start_zoom()
-    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 100)
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 100)
     assert ctrl.zoom_active and ctrl.drawing
     return ov
 
@@ -255,11 +255,11 @@ def test_crop_from_the_zoom_restores_the_mode_before_it(ctrl, monkeypatch):
 def test_hiding_during_a_capture_keeps_it_hidden(ctrl, monkeypatch, hide):
     ov = next(iter(ctrl.overlays.values()))
     img = QImage(ov.width(), ov.height(), QImage.Format.Format_ARGB32_Premultiplied)
-    monkeypatch.setattr(app_mod.capture, "grab_screen", lambda _s: img)
-    monkeypatch.setattr(app_mod.capture, "save_capture", lambda _img, *a: "x.png")
+    monkeypatch.setattr(controller_captures.capture, "grab_screen", lambda _s: img)
+    monkeypatch.setattr(controller_captures.capture, "save_capture", lambda _img, *a: "x.png")
     ctrl.capture()
     if hide:
         ctrl.toggle_visible()
-    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 100)
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 100)
     assert ctrl.last_capture == "x.png"
     assert ctrl.visible is not hide and ov.isVisible() is not hide

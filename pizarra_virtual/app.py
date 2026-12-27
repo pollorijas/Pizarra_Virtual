@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import __version__, autosave, capture, icons, instruments, keyview, render, session, touchcontact, winutil
+from . import __version__, autosave, icons, instruments, keyview, render, session, touchcontact, winutil
+from .controller_captures import Captures
 from .controller_help import Help
 from .controller_part import forward
 from .controller_tray import TrayIcon
@@ -38,7 +39,6 @@ from .tools import (
 
 log = logging.getLogger(__name__)
 
-CAPTURE_DELAY_MS = 250  # tiempo para que Windows retire la superposición antes de capturar
 EFFECTS_INTERVAL_MS = 16
 
 VK_D, VK_F, VK_H, VK_K, VK_M, VK_R, VK_S, VK_Z = 0x44, 0x46, 0x48, 0x4B, 0x4D, 0x52, 0x53, 0x5A
@@ -83,6 +83,27 @@ class Controller(QObject):
     _build_tray = forward("tray_icon")
     _update_tray = forward("tray_icon")
     _on_message_clicked = forward("tray_icon")
+    last_capture = forward("captures")
+    zoom_active = forward("captures")
+    toggle_zoom = forward("captures")
+    start_zoom = forward("captures")
+    crop_active = forward("captures")
+    start_crop = forward("captures")
+    abort_crop = forward("captures")
+    cancel_crop = forward("captures")
+    crop_finished = forward("captures")
+    exit_zoom = forward("captures")
+    zoom_changed = forward("captures")
+    build_capture_menu = forward("captures")
+    capture = forward("captures")
+    open_captures_folder = forward("captures")
+    _capturing = forward("captures")
+    _zoom_restore = forward("captures")
+    _crop = forward("captures")
+    _do_start_zoom = forward("captures")
+    _do_start_crop = forward("captures")
+    _begin_crop = forward("captures")
+    _do_capture = forward("captures")
     # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
@@ -94,6 +115,7 @@ class Controller(QObject):
         # Partes (cada una con sus datos)
         self.help = Help(self)
         self.tray_icon = TrayIcon(self, enable_tray)
+        self.captures = Captures(self)
         # ---- fin de las partes
 
         # Páginas (cada una con su historial, fondo y pauta)
@@ -141,15 +163,12 @@ class Controller(QObject):
         self.toolbar_fitted_height = 0
         self._rebuilding = self._refit = False
         self._touch_hint = False  # recién activado el modo táctil: avisar si los botones no caben grandes
-        self._zoom_restore: dict | None = None  # modo que había al empezar el zoom (vuelve al salir)
         self.spotlight = False
         self.highlight = False
         self.text_editor: Overlay | None = None
-        self._capturing = False
         self._shutting_down = False
         self._close_pending = False
         self.overlays: dict[str, Overlay] = {}
-        self.last_capture: str | None = None
 
         # Efectos animados (foco, resaltado del cursor, láser): un único temporizador.
         self._fx_timer = QTimer(self)
@@ -159,8 +178,6 @@ class Controller(QObject):
         self.button_state = self._system_buttons
         self.key_state = lambda: winutil.pressed_keys(keyview.KEYS)  # teclas pulsadas (se sustituye en pruebas)
         self._key_watcher = keyview.KeyWatcher()
-        self._crop: dict | None = None  # recorte en curso: destino y estado a restaurar
-        self._timer_was_visible = False  # (el temporizador se oculta durante las capturas)
         self._rebuild_pending = False
         self._touch_contacts = touchcontact.install()  # tamaño real de los toques (palma)
 
@@ -1181,219 +1198,6 @@ class Controller(QObject):
         """Un instrumento se cerró desde su propio botón."""
         self._changed()
 
-    # ================================================================== zoom
-
-    @property
-    def zoom_active(self) -> bool:
-        return any(ov.zoom_active for ov in self.overlays.values())
-
-    def toggle_zoom(self) -> None:
-        if self.zoom_active:
-            self.exit_zoom()
-        else:
-            self.start_zoom()
-
-    def start_zoom(self) -> None:
-        """Congela la pantalla bajo el cursor y la muestra ampliada para señalar detalles."""
-        if self._capturing or self.crop_active:  # (durante un recorte, Z no hace nada)
-            return
-        screen = self.current_screen()
-        ov = self.overlay_for_screen(screen)
-        if ov is None:
-            return
-        self._finish_all()
-        self._capturing = True  # (después: si lo anterior fallara, no quedaría bloqueado para siempre)
-        anchor = QPointF(ov.mapFromGlobal(QCursor.pos()))
-        toolbar_visible = self.toolbar.isVisible()
-        self.toolbar.hide()
-        self._hide_timer_for_grab()
-        ov.hide()
-        QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_start_zoom(screen, ov, anchor, toolbar_visible))
-
-    def _do_start_zoom(self, screen, ov: Overlay, anchor: QPointF, toolbar_visible: bool) -> None:
-        if self._shutting_down:  # (se cerró el programa durante la pausa)
-            return
-        try:
-            self._check_screen_still_here(ov)
-            shot = capture.grab_screen(screen)
-            if shot.isNull():
-                raise OSError("No se pudo capturar la pantalla")
-            before = {"visible": self.visible, "drawing": self.drawing}
-            self.visible = True
-            self.drawing = True
-            ov.start_zoom(shot, anchor)
-            self._zoom_restore = before
-        except Exception as exc:  # pragma: no cover - errores del sistema
-            log.exception("No se pudo iniciar el zoom")
-            self.notify("Error al hacer zoom", str(exc), error=True)
-        finally:
-            for o in self.overlays.values():
-                if self.visible:
-                    o.show()
-                    o.apply_input_mode()
-            self._restore_timer_after_grab()
-            if toolbar_visible or self.drawing:
-                self._raise_toolbar(activate=self.drawing)
-            self._capturing = False
-            self._changed(cursor=True)
-
-    # ================================================================== recortar zona
-
-    @property
-    def crop_active(self) -> bool:
-        return any(ov.crop_active for ov in self.overlays.values())
-
-    def start_crop(self, with_drawing: bool = True, to_board: bool = False) -> None:
-        """Congela la pantalla del cursor para recortar una zona arrastrando un rectángulo.
-
-        La zona se guarda en la carpeta de capturas y se copia al portapapeles, o, con
-        ``to_board``, se pega en la pizarra como imagen (en el mismo lugar, lista para moverla).
-        """
-        if self._capturing or self.crop_active:
-            return
-        screen = self.current_screen()
-        ov = self.overlay_for_screen(screen)
-        if ov is None:
-            return
-        self._finish_all()
-        self._capturing = True
-        with_drawing = with_drawing and self.visible  # (lo ocultado no aparece en el recorte)
-        restore = {"drawing": self.drawing, "visible": self.visible, "to_board": to_board}
-        if ov.zoom_active:  # se recorta lo que se ve ampliado
-            if self._zoom_restore is not None:  # (al terminar, el modo de antes del zoom)
-                restore.update(self._zoom_restore)
-                self._zoom_restore = None
-            try:
-                shot = ov.render_view(with_drawing)
-                ov.end_zoom()
-                self._begin_crop(ov, shot, restore)
-            except Exception as exc:  # pragma: no cover - errores del sistema
-                self._crop_failed(ov, restore, exc)
-            finally:
-                self._capturing = False  # (nunca queda bloqueado: zoom, capturas y atajos)
-            return
-        sheet = self.sheet_visible
-        toolbar_visible = self.toolbar.isVisible()
-        self.toolbar.hide()
-        self._hide_timer_for_grab()
-        for o in self.overlays.values():
-            o.hide()
-        QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_start_crop(screen, ov, with_drawing, sheet, restore,
-                                                                        toolbar_visible))
-
-    def _check_screen_still_here(self, ov: Overlay) -> None:
-        """La pantalla pudo desconectarse durante la pausa antes de capturarla."""
-        if ov not in self.overlays.values():
-            raise OSError("La pantalla se desconectó")
-
-    def _crop_failed(self, ov: Overlay, restore: dict, exc: Exception) -> None:
-        """No se pudo empezar el recorte: se avisa y, si ya se había cambiado de modo, se vuelve
-        al anterior (no queda la pizarra en «Dibujando» ni un recorte a medias)."""
-        log.exception("No se pudo iniciar el recorte")
-        self.notify("Error al recortar", str(exc), error=True)
-        if self._crop is not None:
-            self._crop = None
-            ov.end_crop()
-            self._restore_after_crop(restore)
-
-    def _do_start_crop(self, screen, ov: Overlay, with_drawing: bool, sheet: bool, restore: dict,
-                       toolbar_visible: bool) -> None:
-        if self._shutting_down:  # (se cerró el programa durante la pausa)
-            return
-        try:
-            self._check_screen_still_here(ov)
-            shot = capture.grab_screen(screen)
-            if shot.isNull():
-                raise OSError("No se pudo capturar la pantalla")
-            if with_drawing:
-                shot = capture.compose_drawing(shot, ov.canvas,
-                                               self.background_color(interactive=False) if sheet
-                                               else QColor(0, 0, 0, 0),
-                                               ov.pattern_image() if sheet else None)
-            self._begin_crop(ov, shot, restore)
-        except Exception as exc:  # pragma: no cover - errores del sistema
-            self._crop_failed(ov, restore, exc)
-        finally:
-            for o in self.overlays.values():
-                if self.visible:
-                    o.show()
-                    o.apply_input_mode()
-            self._restore_timer_after_grab()
-            if toolbar_visible or self.drawing:
-                # (en «Ratón libre» no se le quita el foco a la aplicación de debajo)
-                self._raise_toolbar(activate=self.drawing)
-            self._capturing = False
-            self._changed(cursor=True)
-
-    def _begin_crop(self, ov: Overlay, shot: QImage, restore: dict) -> None:
-        self._crop = restore
-        self.visible = True
-        self.drawing = True  # la pizarra recibe el ratón mientras se elige la zona
-        ov.show()
-        ov.apply_input_mode()
-        ov.start_crop(shot)
-        self._raise_toolbar(activate=True)  # Esc (en la barra) cancela el recorte
-        self._changed()
-
-    def abort_crop(self) -> None:
-        """Quita el recorte sin restaurar el modo anterior (se está cambiando de modo)."""
-        self._crop = None
-        for ov in self.overlays.values():
-            ov.end_crop()
-        self._changed(cursor=True)
-
-    def cancel_crop(self) -> None:
-        for ov in self.overlays.values():
-            if ov.crop_active:
-                self.crop_finished(ov, None)
-
-    def crop_finished(self, ov: Overlay, rect: QRectF | None) -> None:
-        """Lo llama la pizarra al soltar el rectángulo (o con None si se cancela)."""
-        state = self._crop or {"drawing": True, "visible": True, "to_board": False}
-        img = ov.crop_image(rect) if rect is not None else QImage()
-        ov.end_crop()
-        self._crop = None
-        if rect is None or img.isNull():
-            self._restore_after_crop(state)
-            return
-        if state["to_board"]:
-            # Se pega donde estaba, a su tamaño en pantalla, y queda seleccionada para moverla
-            buf = QBuffer()
-            buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            img.save(buf, "PNG")
-            item = ImageItem(bytes(buf.data()), rect.x(), rect.y(), rect.width(), rect.height())
-            self.push(ov.key, item)
-            ov.apply_item(item)
-            self.set_drawing(True)  # queda en «Dibujando» (para moverla), con la barra encima
-            self.set_tool(Tool.SELECT)
-            ov.set_selection([item.uid])
-            self.notify("Zona pegada en la pizarra", "Arrástrala para moverla; la esquina cambia su tamaño.")
-            return
-        try:
-            path = capture.save_capture(img)
-            self.last_capture = path
-            QGuiApplication.clipboard().setImage(img)
-            self.notify("Recorte guardado", f"{path}\n(También se copió al portapapeles)", capture=True)
-        except Exception as exc:  # pragma: no cover - errores de E/S del sistema
-            log.exception("No se pudo guardar el recorte")
-            self.notify("Error al recortar", str(exc), error=True)
-        self._restore_after_crop(state)
-
-    def _restore_after_crop(self, state: dict) -> None:
-        self._restore_mode(state)
-        self._changed(cursor=True)
-
-    def exit_zoom(self) -> None:
-        for ov in self.overlays.values():
-            ov.end_zoom()
-        before, self._zoom_restore = self._zoom_restore, None
-        if before is not None:
-            self._restore_mode(before)
-        self._changed(cursor=True)
-
-    def zoom_changed(self, ov: Overlay) -> None:
-        self.state_changed.emit()
-
     def _raise_toolbar(self, activate: bool = False) -> None:
         if not self.toolbar.isVisible():
             self.toolbar.show()
@@ -1827,36 +1631,6 @@ class Controller(QObject):
     def _error(self, title: str, text: str) -> None:
         QMessageBox.warning(self.toolbar, title, text)
 
-    # ================================================================== capturas
-
-    def build_capture_menu(self, parent, icon_color: str = icons.FG) -> QMenu:
-        menu = QMenu(parent)
-        crops = [
-            ("crop", "Recortar zona (con lo dibujado)\tX · Ctrl+Alt+R", True, False),
-            ("crop", "Recortar zona sin lo dibujado", False, False),
-            ("paste", "Recortar zona y pegarla en la pizarra", False, True),
-        ]
-        for icon_name, text, with_drawing, to_board in crops:
-            act = QAction(icons.icon(icon_name, icon_color), text, menu)
-            act.triggered.connect(lambda _=False, w=with_drawing, b=to_board: self.start_crop(w, b))
-            menu.addAction(act)
-        menu.addSeparator()
-        opts = [
-            ("Pantalla actual con trazado\tCtrl+Alt+S", True, False),
-            ("Pantalla actual sin trazado\tCtrl+Alt+Shift+S", False, False),
-            ("Todas las pantallas con trazado", True, True),
-            ("Todas las pantallas sin trazado", False, True),
-        ]
-        for text, with_drawing, all_screens in opts:
-            act = QAction(icons.icon("camera", icon_color), text, menu)
-            act.triggered.connect(lambda _=False, w=with_drawing, a=all_screens: self.capture(w, a))
-            menu.addAction(act)
-        menu.addSeparator()
-        folder = QAction(icons.icon("folder", icon_color), "Abrir carpeta de capturas", menu)
-        folder.triggered.connect(self.open_captures_folder)
-        menu.addAction(folder)
-        return menu
-
     def build_file_menu(self, parent, icon_color: str = icons.FG) -> QMenu:
         menu = QMenu(parent)
         state = QAction("", menu)  # archivo abierto y si falta guardar
@@ -1883,75 +1657,6 @@ class Controller(QObject):
         act.triggered.connect(self.open_captures_folder)
         menu.addAction(act)
         return menu
-
-    def capture(self, with_drawing: bool = True, all_screens: bool = False) -> None:
-        """Oculta la pizarra, captura la pantalla y guarda el PNG en «Capturas Pizarra»."""
-        if self._capturing:
-            return
-        self._finish_all()
-        self._capturing = True
-        screens = list(QGuiApplication.screens()) if all_screens else [self.current_screen()]
-        with_drawing = with_drawing and self.visible  # (con la pizarra oculta, lo dibujado no sale)
-        toolbar_visible = self.toolbar.isVisible()
-        self.toolbar.hide()
-        self._hide_timer_for_grab()
-        for ov in self.overlays.values():
-            ov.hide()
-        QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_capture(screens, with_drawing, toolbar_visible))
-
-    def _do_capture(self, screens, with_drawing: bool, toolbar_visible: bool) -> None:
-        try:
-            parts = []
-            for s in screens:
-                ov = self.overlay_for_screen(s)
-                if ov is not None and ov.zoom_active:
-                    # En zoom se guarda exactamente la vista ampliada.
-                    shot = ov.render_view(with_drawing)
-                else:
-                    shot = capture.grab_screen(s)
-                    if with_drawing:
-                        sheet = self.sheet_visible  # lo mismo que se ve en pantalla
-                        shot = capture.compose_drawing(shot, ov.canvas if ov else None,
-                                                       self.background_color(interactive=False) if sheet
-                                                       else QColor(0, 0, 0, 0),
-                                                       ov.pattern_image() if ov and sheet else None)
-                parts.append((s.geometry(), shot))
-            img = capture.stitch(parts)
-            path = capture.save_capture(img)
-            self.last_capture = path
-            QGuiApplication.clipboard().setImage(img)
-            self.notify("Captura guardada", f"{path}\n(También se copió al portapapeles)", capture=True)
-            log.info("Captura guardada en %s", path)
-        except Exception as exc:  # pragma: no cover - errores de E/S del sistema
-            log.exception("Error al capturar la pantalla")
-            self.notify("Error al capturar", str(exc), error=True)
-        finally:
-            if self.visible:  # (se pudo ocultar durante la pausa: entonces no reaparece)
-                for ov in self.overlays.values():
-                    ov.show()
-            self._restore_timer_after_grab()
-            if toolbar_visible:
-                self._raise_toolbar(activate=self.drawing)
-            self._capturing = False
-
-    def _hide_timer_for_grab(self) -> None:
-        """El temporizador no debe salir en las capturas ni quedar congelado dentro del zoom."""
-        self._timer_was_visible = self.timer_visible
-        if self._timer_was_visible:
-            self.timer_window.hide()
-
-    def _restore_timer_after_grab(self) -> None:
-        if self._timer_was_visible and self.timer_window is not None:
-            self.timer_window.show()
-            self.timer_window.raise_()
-        self._timer_was_visible = False
-
-    def open_captures_folder(self) -> None:
-        try:
-            winutil.open_folder(capture.captures_dir())
-        except Exception as exc:  # pragma: no cover
-            log.exception("No se pudo abrir la carpeta de capturas")
-            self.notify("Error", str(exc), error=True)
 
     # ================================================================== bandeja / ayuda
 

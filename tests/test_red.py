@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QSystemTrayIcon
 
 from pizarra_virtual import app as app_mod
-from pizarra_virtual import capture, controller_help, winutil
+from pizarra_virtual import capture, controller_captures, controller_help, winutil
 from pizarra_virtual.items import CoverItem, ImageItem, StrokeItem, TextItem
 from pizarra_virtual.tools import BrushType, Tool
 
@@ -61,7 +61,7 @@ def _screen(monkeypatch, color="#ffffff"):
 def _crop(ctrl, monkeypatch):
     _screen(monkeypatch)
     ctrl.start_crop()
-    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 80)
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 80)
     assert ctrl.crop_active
 
 
@@ -291,7 +291,7 @@ def test_pattern_and_zoom_hint_are_painted(ctrl, monkeypatch):
     ctrl.set_pattern("none")
     _screen(monkeypatch)
     ctrl.start_zoom()
-    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 80)
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 80)
     img = _Shot(ov)
     assert img.pixelColor(ov.width() // 2, ov.height() - 28 - 6).lightness() < 90  # la ayuda, abajo en el centro
 
@@ -385,7 +385,7 @@ def test_paste_shows_the_board_and_leaves_the_zoom(ctrl, monkeypatch, hidden):
     else:
         _screen(monkeypatch)
         ctrl.start_zoom()
-        QTest.qWait(app_mod.CAPTURE_DELAY_MS + 80)
+        QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 80)
         assert ctrl.zoom_active
     QCursor.setPos(QPoint(5000, 5000))  # fuera: se pega en el centro
     QApplication.clipboard().setText("hola")
