@@ -1068,7 +1068,7 @@ class Controller(QObject):
     def _replace_toolbar(self) -> None:
         """Cambia la barra por otra nueva (oculta) con los ajustes actuales, en el mismo sitio."""
         old = self.toolbar
-        pos, user_pos = old.pos(), old._user_pos
+        pos, user_pos = old.pos(), old.placement.user_pos
         old.save_position()
         old.dispose()  # sus atajos dejan de responder ya, no cuando se destruya
         self.state_changed.disconnect(old.sync)

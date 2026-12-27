@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QColorDialog, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .toolbar_menus import ToolbarMenus
+from .toolbar_placement import ToolbarPlacement
 from .toolbar_shortcuts import ToolbarShortcuts
 from .toolbar_style import BTN, STYLE, scoped, touch_style
 from .tools import (
@@ -23,8 +24,6 @@ from .tools import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
-
-MIN_SCALE = 0.8  # lo mínimo que se reducen los botones para caber en pantallas muy bajas
 
 
 class _Header(QWidget):
@@ -64,14 +63,7 @@ class Toolbar(QWidget):
         self.ctrl = ctrl
         self.basic = ctrl.basic_toolbar  # barra básica (lo más usado) o avanzada (todo)
         self.menus = ToolbarMenus(self)
-        # Posición elegida por el usuario (arrastrando la barra). Los movimientos que hace el
-        # programa (mantenerla dentro de la pantalla, Windows al quitar un monitor...) no la cambian.
-        self._user_pos: QPoint | None = None
-        self._auto_move = False
-        self._save_timer = QTimer(self)
-        self._save_timer.setSingleShot(True)
-        self._save_timer.setInterval(400)
-        self._save_timer.timeout.connect(self.save_position)
+        self.placement = ToolbarPlacement(self)
         self.setWindowTitle("Pizarra Virtual")
         self.setWindowIcon(icons.app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -87,31 +79,7 @@ class Toolbar(QWidget):
         self.shortcuts = ToolbarShortcuts(self)
         self.sync()
         self.winId()  # ventana nativa: permite saber cuándo pasa a otro monitor
-        self._watched_screen = None
-        if self.windowHandle() is not None:
-            # Al llevar la barra a otra pantalla, o si cambia el área libre de la suya (resolución,
-            # escala, barra de tareas), se recalcula si cabe en una columna.
-            self.windowHandle().screenChanged.connect(self._on_screen_changed)
-            self._watch_screen(self.windowHandle().screen())
-
-    def _on_screen_changed(self, screen) -> None:
-        self._watch_screen(screen)
-        QTimer.singleShot(0, self.update_orientation)  # (se cancela solo si la barra se destruye)
-
-    def _watch_screen(self, screen) -> None:
-        if screen is self._watched_screen:
-            return
-        if self._watched_screen is not None:
-            try:
-                self._watched_screen.availableGeometryChanged.disconnect(self._on_screen_area_changed)
-            except (RuntimeError, TypeError):  # (la pantalla ya no existe)
-                pass
-        self._watched_screen = screen
-        if screen is not None:
-            screen.availableGeometryChanged.connect(self._on_screen_area_changed)
-
-    def _on_screen_area_changed(self, *_args) -> None:
-        QTimer.singleShot(0, self.update_orientation)
+        self.placement.watch()
 
     # ------------------------------------------------------------------ construcción
 
@@ -229,7 +197,7 @@ class Toolbar(QWidget):
         for w in widgets:
             if w.parentWidget() is None:
                 w.setParent(self._spare)
-        self.set_two_columns(False)
+        self.placement.set_two_columns(False)
 
     def _wide_button(self, icon_name: str, tip: str, height: int = 30) -> QToolButton:
         """Botón con icono y texto que ocupa todo el ancho de la columna."""
@@ -546,25 +514,6 @@ class Toolbar(QWidget):
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self.collapsed)
 
-    def refit(self) -> None:
-        """Ajusta la ventana al contenido visible, inmediatamente.
-
-        Qt guarda en caché el tamaño preferido de cada sección dentro del layout que la
-        contiene; si ese valor se consultó antes de ocultar algo (Windows lo hace, p. ej.
-        al mover o activar la ventana), la ventana conservaba el tamaño antiguo y solo
-        se reducía su contenido. Aquí se vacían esas cachés (updateGeometry) y se
-        invalidan los tres niveles antes de recalcular.
-        """
-        containers = [*self._columns, self.top, self.cols, self.body, self.panel]  # de dentro hacia fuera
-        for w in containers:
-            w.updateGeometry()
-            w.layout().invalidate()
-        self.layout().invalidate()
-        self.layout().activate()
-        hint = self.layout().totalSizeHint()
-        if self.size() != hint:
-            self.setFixedSize(hint)
-
     def _current_screen(self):
         return (QGuiApplication.screenAt(self.frameGeometry().topLeft())
                 or QGuiApplication.screenAt(self.frameGeometry().center())
@@ -573,70 +522,6 @@ class Toolbar(QWidget):
     @property
     def horizontal(self) -> bool:
         return self.body_layout.direction() == QBoxLayout.Direction.LeftToRight
-
-    def set_two_columns(self, two: bool) -> None:
-        """Dos columnas lado a lado o una sola columna."""
-        direction = QBoxLayout.Direction.LeftToRight if two else QBoxLayout.Direction.TopToBottom
-        self.body_layout.setDirection(direction)
-        # En una columna, la columna ocupa todo el ancho de la cabecera (los botones, centrados)
-        width = self.col_width if two else max(self.col_width, self._header.sizeHint().width())
-        for col in self._columns:
-            col.setFixedWidth(width)
-
-    def update_orientation(self) -> None:
-        """Una columna si la barra cabe en la altura de su pantalla; si no, dos columnas; y si ni
-        así cabe (p. ej. modo táctil en 1366×768 al 150 %), botones algo más pequeños."""
-        if self.collapsed:
-            self.refit()
-        else:
-            avail = self._current_screen().availableGeometry()
-            # Se mide con las opciones de la herramienta que más ocupa (el pincel: tipo de pincel,
-            # formas perfectas, grosor y opacidad) para que la disposición no dependa de la
-            # herramienta activa ni cambie al cambiarla. Relleno y negrita nunca se ven con el pincel.
-            shown = (self.brush_combo, self.recognize_btn, self.size_label, self.size_slider,
-                     self.opacity_label, self.opacity_slider)
-            unshown = (self.fill_btn, self.bold_btn)
-            saved = {w: not w.isHidden() for w in shown + unshown}
-            for w in shown:
-                w.setVisible(True)
-            for w in unshown:
-                w.setVisible(False)
-            for two in (False, True):
-                self.set_two_columns(two)
-                self.refit()
-                needed = self.height()
-                if needed <= avail.height():
-                    break
-            for w, vis in saved.items():
-                w.setVisible(vis)
-            self.refit()
-            self._fit_scale(needed, avail.height())
-        self.keep_on_screen()
-
-    def _fit_scale(self, needed: int, room: int) -> None:
-        """Pide a la aplicación rehacer la barra más pequeña, o con su tamaño normal si está
-        reducida y ahora hay más sitio."""
-        if needed > room and self.k > MIN_SCALE:
-            self.ctrl.fit_toolbar(max(MIN_SCALE, self.k * room / needed * 0.98), room)
-        elif self.k < self.ctrl.touch_scale and room > self.ctrl.toolbar_fitted_height:
-            self.ctrl.fit_toolbar(self.ctrl.touch_scale, room)
-
-    def keep_on_screen(self) -> None:
-        """Mantiene la barra dentro de la pantalla (y la cabecera siempre visible)."""
-        avail = self._current_screen().availableGeometry()
-        geo = self.frameGeometry()
-        x = max(avail.left(), min(geo.left(), avail.right() - geo.width() + 1))
-        y = max(avail.top(), min(geo.top(), avail.bottom() - geo.height() + 1))
-        if (x, y) != (geo.left(), geo.top()):
-            self._move_auto(QPoint(x, y))
-
-    def _move_auto(self, pos: QPoint) -> None:
-        """Mueve la barra sin tomarlo como la posición elegida por el usuario."""
-        self._auto_move = True
-        try:
-            self.move(pos)
-        finally:
-            self._auto_move = False
 
     # ------------------------------------------------------------------ estado
 
@@ -751,35 +636,6 @@ class Toolbar(QWidget):
 
     # ------------------------------------------------------------------ posición
 
-    def restore_position(self) -> None:
-        if str(self.ctrl.settings.value("toolbar/collapsed", "false")).lower() == "true":
-            self.set_collapsed(True)
-        pos = self.ctrl.settings.value("toolbar/pos")
-        if isinstance(pos, QPoint) and any(
-                s.availableGeometry().adjusted(-20, -20, -40, -40).contains(pos) for s in QGuiApplication.screens()):
-            self._user_pos = QPoint(pos)
-            self._move_auto(pos)
-            self.update_orientation()
-            return
-        # Sin posición guardada, o en un monitor que ahora no está: se coloca a la izquierda de la
-        # principal, pero la posición guardada se conserva (vuelve a usarse si el monitor vuelve).
-        avail = QGuiApplication.primaryScreen().availableGeometry()
-        self._move_auto(QPoint(avail.left() + 16, avail.top() + 16))
-        self.update_orientation()
-        self._move_auto(QPoint(avail.left() + 16, avail.top() + max(16, (avail.height() - self.height()) // 2)))
-
-    def adopt_position(self, pos: QPoint, user_pos: QPoint | None) -> None:
-        """Esta barra sustituye a otra: se queda donde estaba aquella (con su posición elegida)."""
-        self._user_pos = QPoint(user_pos) if user_pos is not None else None
-        self._move_auto(pos)
-        self.update_orientation()
-
-    def save_position(self) -> None:
-        """Guarda la última posición que eligió el usuario (no la que forzó el programa)."""
-        self._save_timer.stop()
-        if self._user_pos is not None:
-            self.ctrl.settings.setValue("toolbar/pos", self._user_pos)
-
     def dispose(self) -> None:
         """La barra se va a sustituir: sus atajos dejan de responder ya (antes de destruirla)."""
         self.shortcuts.disable()
@@ -794,12 +650,30 @@ class Toolbar(QWidget):
 
     def moveEvent(self, e):  # noqa: N802
         super().moveEvent(e)
-        # Solo cuenta como elegida por el usuario si la está arrastrando (botón pulsado): así no se
-        # pierde cuando el programa o Windows la recolocan (p. ej. al desconectar un proyector).
-        if (self.isVisible() and not self._auto_move
-                and QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton):
-            self._user_pos = self.pos()
-            self._save_timer.start()  # se guarda al terminar de arrastrar, no en cada píxel
+        self.placement.moved()
+
+    # ------------------------------------------------------------------ tamaño y posición
+
+    def refit(self) -> None:
+        self.placement.refit()
+
+    def set_two_columns(self, two: bool) -> None:
+        self.placement.set_two_columns(two)
+
+    def update_orientation(self) -> None:
+        self.placement.update_orientation()
+
+    def keep_on_screen(self) -> None:
+        self.placement.keep_on_screen()
+
+    def restore_position(self) -> None:
+        self.placement.restore_position()
+
+    def adopt_position(self, pos: QPoint, user_pos: QPoint | None) -> None:
+        self.placement.adopt_position(pos, user_pos)
+
+    def save_position(self) -> None:
+        self.placement.save_position()
 
     # ------------------------------------------------------------------ puentes temporales
     # (nombres de antes de repartir la clase, para las pruebas y el manual; se quitan al final)
@@ -837,3 +711,14 @@ class Toolbar(QWidget):
     @property
     def _shortcuts(self) -> list:
         return self.shortcuts.items
+
+    @property
+    def _user_pos(self) -> QPoint | None:
+        return self.placement.user_pos
+
+    @_user_pos.setter
+    def _user_pos(self, pos: QPoint | None) -> None:
+        self.placement.user_pos = pos
+
+    def _move_auto(self, pos: QPoint) -> None:
+        self.placement.move_auto(pos)

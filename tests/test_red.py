@@ -4,6 +4,7 @@ para que siga valiendo aunque se reparta el interior de las clases."""
 import os
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt
 from PySide6.QtGui import QColor, QCursor, QImage, QInputDevice, QMouseEvent, QPointingDevice, QTabletEvent
 from PySide6.QtTest import QTest
@@ -461,3 +462,23 @@ def test_pasted_rect_stays_inside_the_screen(ctrl):
     img.fill(QColor("orange"))
     ctrl.paste_image(img)
     assert QRectF(ov.rect()).contains(ov.items_rect(ov.selected_items()).adjusted(4, 4, -4, -4))
+
+
+def test_a_replaced_toolbar_no_longer_reacts_to_its_screen(ctrl, qapp, monkeypatch):
+    from pizarra_virtual.toolbar_placement import ToolbarPlacement
+
+    ctrl.toolbar.show()
+    old = []
+    for _ in range(3):
+        old.append(ctrl.toolbar)
+        ctrl.toggle_basic_toolbar()
+        qapp.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not any(shiboken6.isValid(tb) for tb in old)
+    seen = []
+    monkeypatch.setattr(ToolbarPlacement, "update_orientation", lambda self: seen.append(self.tb))
+    screen = qapp.primaryScreen()
+    screen.availableGeometryChanged.emit(screen.availableGeometry())
+    qapp.processEvents()
+    # (puede haber barras vivas de otras pruebas; lo que no puede reaccionar es una destruida)
+    assert ctrl.toolbar in seen and all(shiboken6.isValid(tb) for tb in seen)
