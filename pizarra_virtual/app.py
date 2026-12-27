@@ -1,5 +1,6 @@
-"""Controlador principal: herramientas, páginas e historial, modos, efectos de presentación,
-sesiones, capturas, bandeja del sistema y atajos."""
+"""Controlador principal: herramientas, páginas e historial, modos, pantallas, atajos y ajustes.
+
+Lo demás (sesiones, capturas, presentación, barra, bandeja y ayuda) está en las partes ``controller_*``."""
 from __future__ import annotations
 
 import json
@@ -10,17 +11,16 @@ from PySide6.QtCore import (
     QBuffer, QEvent, QIODevice, QObject, QPointF, QRectF, QSettings, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage
-from PySide6.QtWidgets import (
-    QApplication, QDialog, QMessageBox, QSystemTrayIcon,
-)
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from shiboken6 import isValid
 
-from . import render, touchcontact, winutil
+from . import render, touchcontact
 from .controller_captures import Captures
 from .controller_help import Help
 from .controller_part import forward
 from .controller_presentation import SPOTLIGHT_DEFAULT, SPOTLIGHT_MAX, SPOTLIGHT_MIN, SPOTLIGHT_SHAPES, Presentation
 from .controller_sessions import Sessions
+from .controller_toolbar import ToolbarHost
 from .controller_tray import TrayIcon
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
 from . import templates
@@ -38,10 +38,7 @@ from .tools import (
 
 log = logging.getLogger(__name__)
 
-
 VK_D, VK_F, VK_H, VK_K, VK_M, VK_R, VK_S, VK_Z = 0x44, 0x46, 0x48, 0x4B, 0x4D, 0x52, 0x53, 0x5A
-TOUCH_SCALE = 1.45  # tamaño de los botones y zonas de agarre en el modo táctil
-BASIC_TOOLBAR_BELOW = 900  # px: en pantallas más bajas la barra empieza en su versión básica
 
 
 def screen_key(screen) -> str:
@@ -144,6 +141,21 @@ class Controller(QObject):
     _prev_buttons = forward("presentation")
     _timer = forward("presentation")
     _tick = forward("presentation")
+    touch_mode = forward("toolbar_host")
+    basic_toolbar = forward("toolbar_host")
+    toolbar_scale = forward("toolbar_host")
+    toolbar_fitted_height = forward("toolbar_host")
+    touch_scale = forward("toolbar_host")
+    set_touch_mode = forward("toolbar_host")
+    set_basic_toolbar = forward("toolbar_host")
+    toggle_basic_toolbar = forward("toolbar_host")
+    fit_toolbar = forward("toolbar_host")
+    _touch_chosen = forward("toolbar_host")
+    _basic_chosen = forward("toolbar_host")
+    _rebuild_pending = forward("toolbar_host")
+    _short_screen = forward("toolbar_host")
+    _rebuild_toolbar = forward("toolbar_host")
+    _raise_toolbar = forward("toolbar_host")
     # ---- fin de los reenvíos
 
     def __init__(self, app: QApplication, settings: QSettings | None = None,
@@ -158,6 +170,7 @@ class Controller(QObject):
         self.captures = Captures(self)
         self.sessions = Sessions(self)
         self.presentation = Presentation(self)
+        self.toolbar_host = ToolbarHost(self)
         # ---- fin de las partes
 
         # Páginas (cada una con su historial, fondo y pauta)
@@ -178,28 +191,17 @@ class Controller(QObject):
         self.recognize_shapes = False  # «Formas perfectas»: opción que se activa a voluntad
         self.extra_shape = Tool.HEXAGON  # última figura elegida en «Más figuras»
         self.note_color = "yellow"  # papel de las notas adhesivas nuevas
-        # Modo táctil: barra con botones grandes. Por defecto, activo si hay pantalla táctil.
-        self._touch_chosen = self._basic_chosen = False  # el usuario eligió el modo (si no, se detecta)
-        self.touch_mode = winutil.has_touch_screen()
-        # Barra básica (lo más usado). Por defecto, en pantallas bajas (p. ej. notebooks de 1366x768),
-        # donde la barra completa no cabe en una columna.
-        self.basic_toolbar = self._short_screen()
         self._load_settings()
 
         # Estado de la aplicación
         self.drawing = True
         self.visible = True
         self._resume_drawing = True  # modo que había al ocultar la pizarra (vuelve al mostrarla)
-        self.toolbar_scale: float | None = None  # tamaño reducido de la barra en pantallas muy bajas
-        self.toolbar_fitted_height = 0
-        self._rebuilding = self._refit = False
-        self._touch_hint = False  # recién activado el modo táctil: avisar si los botones no caben grandes
         self.text_editor: Overlay | None = None
         self._shutting_down = False
         self._close_pending = False
         self.overlays: dict[str, Overlay] = {}
 
-        self._rebuild_pending = False
         self._touch_contacts = touchcontact.install()  # tamaño real de los toques (palma)
 
         self.toolbar = Toolbar(self)
@@ -669,18 +671,6 @@ class Controller(QObject):
         self._raise_toolbar(activate=on)
         self._changed(repaint=True)
 
-    def _ensure_toolbar_active(self) -> None:
-        """Tras ocultar la barra (captura, zoom, recorte) Windows puede dar el foco a otra
-        aplicación y negar que se recupere: Esc y lo que se escribe irían a esa otra ventana."""
-        if not self._shutting_down and self.toolbar.isVisible() and self.drawing:
-            winutil.bring_to_foreground(int(self.toolbar.winId()))
-
-    def _keep_toolbar_on_top(self) -> None:
-        if not self._shutting_down and self.toolbar.isVisible():
-            self.toolbar.raise_()
-        if not self._shutting_down and self.timer_visible:
-            self.timer_window.raise_()
-
     @property
     def sheet_visible(self) -> bool:
         """La hoja de fondo (color y pauta) solo se muestra en modo «Dibujando»."""
@@ -774,130 +764,9 @@ class Controller(QObject):
             return True
         return super().eventFilter(obj, ev)
 
-    # ---- modo táctil
-
     def touch_contact_size(self) -> float:
         """Ancho (píxeles físicos) del toque que acaba de empezar, si Windows lo informa; si no, 0."""
         return self._touch_contacts.recent_size() if self._touch_contacts is not None else 0.0
-
-    @property
-    def touch_scale(self) -> float:
-        return TOUCH_SCALE if self.touch_mode else 1.0
-
-    def set_touch_mode(self, on: bool) -> None:
-        """Modo táctil: barra con botones, letras y menús más grandes, y zonas de agarre más anchas.
-
-        Los gestos (dos dedos: deshacer, tres: rehacer, pellizcar con zoom) funcionan siempre.
-        La barra se reconstruye a su nuevo tamaño (después de terminar el clic que lo pidió).
-        """
-        on = bool(on)
-        if on == self.touch_mode:
-            return
-        self.touch_mode = on
-        self._touch_hint = on
-        self.toolbar_scale = None
-        self._touch_chosen = True
-        self.settings.setValue("touch_mode", "true" if on else "false")
-        self._schedule_toolbar_rebuild()
-        self._changed(cursor=True, repaint=True)
-
-    def toggle_touch_mode(self) -> None:
-        self.set_touch_mode(not self.touch_mode)
-
-    @staticmethod
-    def _short_screen() -> bool:
-        screen = QGuiApplication.primaryScreen()
-        return screen is not None and screen.availableGeometry().height() < BASIC_TOOLBAR_BELOW
-
-    def set_basic_toolbar(self, on: bool) -> None:
-        """Barra básica (solo lo más usado, más pequeña) o avanzada (todas las opciones)."""
-        on = bool(on)
-        if on == self.basic_toolbar:
-            return
-        self.basic_toolbar = on
-        self.toolbar_scale = None
-        self._basic_chosen = True
-        self.settings.setValue("basic_toolbar", "true" if on else "false")
-        self._schedule_toolbar_rebuild()
-        self._changed()
-
-    def toggle_basic_toolbar(self) -> None:
-        self.set_basic_toolbar(not self.basic_toolbar)
-
-    def fit_toolbar(self, scale: float, height: int) -> None:
-        """La barra pide otro tamaño de botones para caber en una pantalla de ``height`` px útiles."""
-        self.toolbar_scale = scale
-        self.toolbar_fitted_height = height
-        if self._rebuilding:
-            self._refit = True  # (_rebuild_toolbar la vuelve a hacer antes de mostrarla)
-        else:
-            self._schedule_toolbar_rebuild()
-
-    def _schedule_toolbar_rebuild(self) -> None:
-        """Reconstruye la barra después de terminar el clic que lo pidió (una sola vez aunque se
-        pida varias veces seguidas)."""
-        if not self._rebuild_pending:
-            self._rebuild_pending = True
-            QTimer.singleShot(0, self._rebuild_toolbar)
-
-    def _rebuild_toolbar(self) -> None:
-        self._rebuild_pending = False
-        if self._shutting_down:
-            return
-        if (QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton
-                or any(d.isVisible() for d in self.toolbar.findChildren(QDialog))):
-            # Se está arrastrando la barra (cambiarla cortaría el arrastre) o tiene un cuadro abierto
-            # (p. ej. la pregunta de recuperación), que desaparecería con ella
-            self._rebuild_pending = True
-            QTimer.singleShot(150, self._rebuild_toolbar)
-            return
-        visible = self.toolbar.isVisible()
-        self._rebuilding = True
-        try:
-            # Se rehace hasta que quepa sin mostrarla entre medias (no parpadea). Las letras no se
-            # reducen igual que los botones, así que suelen hacer falta dos o tres intentos.
-            for _ in range(6):
-                self._refit = False
-                self._replace_toolbar()
-                if not self._refit:
-                    break
-        finally:
-            self._rebuilding = False
-        if visible:
-            self.toolbar.show()
-            self._raise_toolbar(activate=self.drawing)
-        self._changed()
-        hint, self._touch_hint = self._touch_hint, False
-        if hint and not self.basic_toolbar and self.toolbar.k < self.touch_scale * 0.85:
-            self.notify("Modo táctil", "En esta pantalla la barra avanzada no cabe con botones grandes.\n"
-                                       "Con la barra básica (botón de los deslizadores) sí caben.")
-
-    def _replace_toolbar(self) -> None:
-        """Cambia la barra por otra nueva (oculta) con los ajustes actuales, en el mismo sitio."""
-        old = self.toolbar
-        pos, user_pos = old.pos(), old.placement.user_pos
-        old.save_position()
-        old.dispose()  # sus atajos dejan de responder ya, no cuando se destruya
-        self.state_changed.disconnect(old.sync)
-        old.hide()
-        old.deleteLater()  # (sin close(): cerrar la barra cerraría el programa)
-        self.toolbar = Toolbar(self)
-        self.state_changed.connect(self.toolbar.sync)
-        self.toolbar.restore_position()  # (estado plegado)
-        self.toolbar.adopt_position(pos, user_pos)
-
-    def _raise_toolbar(self, activate: bool = False) -> None:
-        if not self.toolbar.isVisible():
-            self.toolbar.show()
-        self.toolbar.raise_()
-        if self.timer_visible:
-            self.timer_window.raise_()
-        if activate:
-            self.toolbar.activateWindow()
-            QTimer.singleShot(0, self._ensure_toolbar_active)
-        # Windows puede reordenar las ventanas «siempre encima» al procesar un cambio de modo de
-        # la pizarra (mostrarla, zoom, recorte): se vuelve a subir la barra después.
-        QTimer.singleShot(0, self._keep_toolbar_on_top)
 
     # ================================================================== páginas e historial
 
@@ -1154,8 +1023,6 @@ class Controller(QObject):
 
     def _error(self, title: str, text: str) -> None:
         QMessageBox.warning(self.toolbar, title, text)
-
-    # ================================================================== bandeja / ayuda
 
     # ================================================================== ajustes
 

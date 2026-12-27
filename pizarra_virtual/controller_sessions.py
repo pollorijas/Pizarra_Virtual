@@ -95,8 +95,8 @@ class Sessions(ControllerPart):
             return None  # ya se guardó una copia y no cambió nada desde entonces
         name = autosave.recovered_name(datetime.now(), self.file_name())
         try:
-            path = session.save_session(autosave.free_path(documents_dir(), name), self.ctrl.pages, self.ctrl.screen_keys(),
-                                        trim=False)
+            path = session.save_session(autosave.free_path(documents_dir(), name), self.ctrl.pages,
+                                        self.ctrl.screen_keys(), trim=False)
         except (OSError, ValueError):
             log.exception("No se pudo guardar la copia de recuperación")
             return None

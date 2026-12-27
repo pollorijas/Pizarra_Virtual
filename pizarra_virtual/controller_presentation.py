@@ -180,7 +180,8 @@ class Presentation(ControllerPart):
         if not self.ctrl.visible:
             self.ctrl._set_visible(True)
         current = next((ov for ov in self.ctrl.overlays.values() if ov.curtain is not None), None)
-        ov = current or self.ctrl.overlay_for_screen(self.ctrl.current_screen()) or next(iter(self.ctrl.overlays.values()), None)
+        ov = (current or self.ctrl.overlay_for_screen(self.ctrl.current_screen())
+              or next(iter(self.ctrl.overlays.values()), None))
         if ov is not None:
             ov.set_curtain(0, side)
         self.ctrl._changed()
@@ -226,7 +227,8 @@ class Presentation(ControllerPart):
         else:
             if not self.ctrl.drawing or not self.ctrl.visible:
                 self.ctrl.set_drawing(True)  # el instrumento se usa dibujando
-            ov = self.ctrl.overlay_for_screen(self.ctrl.current_screen()) or next(iter(self.ctrl.overlays.values()), None)
+            ov = (self.ctrl.overlay_for_screen(self.ctrl.current_screen())
+                  or next(iter(self.ctrl.overlays.values()), None))
             if ov is not None:
                 ov.show_instrument(kind)
         self.ctrl._changed()

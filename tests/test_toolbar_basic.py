@@ -135,9 +135,10 @@ def test_shortcuts_work_in_basic_toolbar(ctrl, qapp):
 @pytest.mark.parametrize("short, expected", [(True, True), (False, False)])
 def test_default_depends_on_screen_height(qapp, tmp_path, monkeypatch, short, expected):
     from pizarra_virtual.app import Controller
+    from pizarra_virtual.controller_toolbar import ToolbarHost
 
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setattr(Controller, "_short_screen", staticmethod(lambda: short))
+    monkeypatch.setattr(ToolbarHost, "_short_screen", staticmethod(lambda: short))
     settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)  # nunca se eligió
     c = Controller(qapp, settings=settings, enable_hotkeys=False, enable_tray=False)
     try:
