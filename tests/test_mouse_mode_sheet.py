@@ -92,10 +92,9 @@ def test_capture_in_mouse_mode_does_not_include_hidden_sheet(ctrl, qapp, monkeyp
     monkeypatch.setattr(capture, "compose_drawing", fake_compose)
     monkeypatch.setattr(capture, "grab_screen", fake_grab)
     monkeypatch.setattr(capture, "save_capture", lambda img, *a: "x.png")
-    restore = (True, True)
     ctrl.set_drawing(False)
-    ctrl._do_capture([ov.screen()], True, restore)
+    ctrl._do_capture([ov.screen()], True, True)
     assert seen["bg"].alpha() == 0 and seen["pattern"] is None
     ctrl.set_drawing(True)
-    ctrl._do_capture([ov.screen()], True, restore)
+    ctrl._do_capture([ov.screen()], True, True)
     assert seen["bg"] == QColor(255, 255, 255) and seen["pattern"] is not None

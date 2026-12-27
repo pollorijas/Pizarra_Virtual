@@ -9,6 +9,12 @@ incompatibles.
 Cada versión publicada debe tener su sección aquí: el flujo de publicación de GitHub Actions se
 detiene si falta.
 
+## [Sin publicar]
+
+### Corregido
+- Ocultar la pizarra justo mientras se hace una captura ya no la deja a la vista.
+- Barra básica: el número de página ya no se corta a partir de la página 100.
+
 ## [1.7.0] - 2026-12-25
 
 ### Añadido

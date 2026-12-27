@@ -123,6 +123,16 @@ def test_basic_toolbar_shows_and_changes_the_page(ctrl):
     assert tb.page_btn.text() == "1/2"
 
 
+def test_page_number_is_never_cut(ctrl):
+    _setup(ctrl, True, False)
+    btn = ctrl.toolbar.page_btn
+    for total in (9, 99, 130):
+        while len(ctrl.pages) < total:
+            ctrl.new_page()
+        assert btn.fontMetrics().horizontalAdvance(btn.text()) <= btn.width(), btn.text()
+    assert btn.text() == "130"
+
+
 # ---------------------------------------------------------------------- colores según el fondo
 
 
@@ -239,3 +249,17 @@ def test_crop_from_the_zoom_restores_the_mode_before_it(ctrl, monkeypatch):
     assert ctrl.crop_active
     ctrl.escape()
     assert not ctrl.crop_active and not ctrl.drawing and ctrl.visible
+
+
+@pytest.mark.parametrize("hide", [True, False])
+def test_hiding_during_a_capture_keeps_it_hidden(ctrl, monkeypatch, hide):
+    ov = next(iter(ctrl.overlays.values()))
+    img = QImage(ov.width(), ov.height(), QImage.Format.Format_ARGB32_Premultiplied)
+    monkeypatch.setattr(app_mod.capture, "grab_screen", lambda _s: img)
+    monkeypatch.setattr(app_mod.capture, "save_capture", lambda _img, *a: "x.png")
+    ctrl.capture()
+    if hide:
+        ctrl.toggle_visible()
+    QTest.qWait(app_mod.CAPTURE_DELAY_MS + 100)
+    assert ctrl.last_capture == "x.png"
+    assert ctrl.visible is not hide and ov.isVisible() is not hide

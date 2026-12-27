@@ -1890,14 +1890,14 @@ class Controller(QObject):
         self._capturing = True
         screens = list(QGuiApplication.screens()) if all_screens else [self.current_screen()]
         with_drawing = with_drawing and self.visible  # (con la pizarra oculta, lo dibujado no sale)
-        restore = (self.visible, self.toolbar.isVisible())
+        toolbar_visible = self.toolbar.isVisible()
         self.toolbar.hide()
         self._hide_timer_for_grab()
         for ov in self.overlays.values():
             ov.hide()
-        QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_capture(screens, with_drawing, restore))
+        QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._do_capture(screens, with_drawing, toolbar_visible))
 
-    def _do_capture(self, screens, with_drawing: bool, restore) -> None:
+    def _do_capture(self, screens, with_drawing: bool, toolbar_visible: bool) -> None:
         try:
             parts = []
             for s in screens:
@@ -1924,8 +1924,7 @@ class Controller(QObject):
             log.exception("Error al capturar la pantalla")
             self.notify("Error al capturar", str(exc), error=True)
         finally:
-            was_visible, toolbar_visible = restore
-            if was_visible:
+            if self.visible:  # (se pudo ocultar durante la pausa: entonces no reaparece)
                 for ov in self.overlays.values():
                     ov.show()
             self._restore_timer_after_grab()

@@ -1039,7 +1039,10 @@ class Toolbar(QWidget):
             self.mouse_btn.setChecked(c.visible and not c.drawing)
             self.hide_btn.setChecked(not c.visible)
             self.opts_btn.setEnabled(self._has_options())
-            self.page_btn.setText(f"{c.page_index + 1}/{len(c.pages)}")
+            # (de la página 100 en adelante no caben los dos números: solo el actual; el total, al pulsarlo)
+            pages = f"{c.page_index + 1}/{len(c.pages)}"
+            fits = self.page_btn.fontMetrics().horizontalAdvance(pages) <= self.page_btn.width() - 2
+            self.page_btn.setText(pages if fits else str(c.page_index + 1))
 
             self.brush_combo.setVisible(c.tool == Tool.BRUSH)
             self.brush_combo.setCurrentIndex(self.brush_combo.findData(c.brush_type.value))
