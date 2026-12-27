@@ -6,7 +6,7 @@ import os
 import pytest
 import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt
-from PySide6.QtGui import QColor, QCursor, QImage, QInputDevice, QMouseEvent, QPointingDevice, QTabletEvent
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QInputDevice, QMouseEvent, QPointingDevice, QTabletEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QSystemTrayIcon
 
@@ -482,3 +482,17 @@ def test_a_replaced_toolbar_no_longer_reacts_to_its_screen(ctrl, qapp, monkeypat
     qapp.processEvents()
     # (puede haber barras vivas de otras pruebas; lo que no puede reaccionar es una destruida)
     assert ctrl.toolbar in seen and all(shiboken6.isValid(tb) for tb in seen)
+
+
+def test_dragging_the_toolbar_remembers_the_position(ctrl, qapp, monkeypatch):
+    tb = ctrl.toolbar
+    tb.show()
+    qapp.processEvents()
+    ctrl.settings.remove("toolbar/pos")
+    here = tb.pos()
+    monkeypatch.setattr(QGuiApplication, "mouseButtons", staticmethod(lambda: L))
+    tb.move(here + QPoint(30, 0))
+    qapp.processEvents()
+    assert ctrl.settings.value("toolbar/pos") is None  # no se guarda en cada píxel…
+    QTest.qWait(500)
+    assert ctrl.settings.value("toolbar/pos") == here + QPoint(30, 0)  # …sino al terminar

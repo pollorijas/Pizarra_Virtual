@@ -426,7 +426,12 @@ Pizarra_Virtual/
 │   ├── keyview.py                # «Mostrar teclas pulsadas» (solo atajos, nunca el texto)
 │   ├── instruments.py            # Regla, transportador y compás
 │   ├── session.py                # Páginas, sesiones .pizarra y exportación a PDF
-│   ├── toolbar.py                # Barra de herramientas flotante
+│   ├── toolbar.py                # Barra de herramientas flotante: ventana y estado de los botones
+│   ├── toolbar_build.py          #   · creación y colocación de sus controles (básica y avanzada)
+│   ├── toolbar_menus.py          #   · menús
+│   ├── toolbar_shortcuts.py      #   · atajos de teclado
+│   ├── toolbar_placement.py      #   · tamaño, columnas y posición en la pantalla
+│   ├── toolbar_style.py          #   · hojas de estilo
 │   ├── hotkeys.py                # Atajos globales (RegisterHotKey)
 │   ├── capture.py                # Captura de pantalla y carpeta «Capturas Pizarra»
 │   ├── icons.py                  # Iconos vectoriales

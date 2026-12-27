@@ -67,7 +67,8 @@ class ToolbarPlacement(QObject):
         se reducía su contenido. Aquí se vacían esas cachés (updateGeometry) y se
         invalidan los tres niveles antes de recalcular.
         """
-        containers = [*self.tb._columns, self.tb.top, self.tb.cols, self.tb.body, self.tb.panel]  # de dentro hacia fuera
+        # (de dentro hacia fuera)
+        containers = [*self.tb._columns, self.tb.top, self.tb.cols, self.tb.body, self.tb.panel]
         for w in containers:
             w.updateGeometry()
             w.layout().invalidate()

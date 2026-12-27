@@ -4,54 +4,25 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QBoxLayout, QButtonGroup, QColorDialog, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu,
-    QPushButton, QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget,
+    QBoxLayout, QColorDialog, QMenu, QWidget,
 )
 
 from . import icons
+from .toolbar_build import ToolbarBuilder
 from .toolbar_menus import ToolbarMenus
 from .toolbar_placement import ToolbarPlacement
 from .toolbar_shortcuts import ToolbarShortcuts
 from .toolbar_style import BTN, STYLE, scoped, touch_style
 from .tools import (
-    BACKGROUNDS, BASIC_TOOLS, BRUSH_LABELS, EXTRA_SHAPES, FILLABLE_SHAPES, MAIN_TOOLS, PALETTE,
-    PATTERNS, RECOGNIZABLE_TOOLS, TOOL_SPECS, UNSIZED_TOOLS, BrushType, Tool, color_name,
+    BASIC_TOOLS, EXTRA_SHAPES, FILLABLE_SHAPES, RECOGNIZABLE_TOOLS, TOOL_SPECS, UNSIZED_TOOLS, Tool, color_name,
     palette_for,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
-
-
-class _Header(QWidget):
-    """Zona de arrastre de la barra."""
-
-    def __init__(self, toolbar: "Toolbar"):
-        super().__init__(toolbar)
-        self._tb = toolbar
-        self._offset: QPoint | None = None
-        self.setCursor(Qt.CursorShape.SizeAllCursor)
-
-    def mousePressEvent(self, e):  # noqa: N802
-        if e.button() == Qt.MouseButton.LeftButton:
-            wh = self._tb.windowHandle()
-            # Movimiento nativo: se comporta bien al pasar entre monitores con distinto DPI.
-            if wh is not None and wh.startSystemMove():
-                self._offset = None
-            else:
-                self._offset = e.globalPosition().toPoint() - self._tb.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, e):  # noqa: N802
-        if self._offset is not None and e.buttons() & Qt.MouseButton.LeftButton:
-            self._tb.move(e.globalPosition().toPoint() - self._offset)
-
-    def mouseReleaseEvent(self, e):  # noqa: N802
-        self._offset = None
-        if e.button() == Qt.MouseButton.LeftButton:  # (terminó de arrastrarla)
-            self._tb.save_position()
 
 
 class Toolbar(QWidget):
@@ -75,423 +46,11 @@ class Toolbar(QWidget):
         self.setStyleSheet(scoped(STYLE + (touch_style(k / ctrl.touch_scale) if ctrl.touch_mode and k > 1 else "")))
         self._color_css = ""
         self._sync_shape = None
-        self._build()
+        ToolbarBuilder(self).build()
         self.shortcuts = ToolbarShortcuts(self)
         self.sync()
         self.winId()  # ventana nativa: permite saber cuándo pasa a otro monitor
         self.placement.watch()
-
-    # ------------------------------------------------------------------ construcción
-
-    def _tool_button(self, icon_name: str, tip: str, checkable: bool = False) -> QToolButton:
-        b = QToolButton()
-        b.setIcon(icons.icon(icon_name))
-        b.setIconSize(QSize(int(20 * self.k), int(20 * self.k)))
-        b.setFixedSize(self.btn, self.btn)
-        b.setToolTip(tip)
-        b.setCheckable(checkable)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        return b
-
-    def _menu_button(self, icon_name: str, tip: str, build_menu, checkable: bool = True) -> QToolButton:
-        """Botón que al pulsarlo despliega un menú (se reconstruye cada vez: muestra la opción actual)."""
-        b = self._tool_button(icon_name, tip, checkable=checkable)
-        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        b.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
-        menu = QMenu(b)
-        menu.aboutToShow.connect(lambda m=menu: build_menu(m))
-        b.setMenu(menu)
-        return b
-
-    def _build(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        # La ventana adopta SIEMPRE el tamaño exacto de su contenido: al plegar la barra
-        # se encoge la ventana (no solo su interior) y al desplegarla vuelve a crecer.
-        outer.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
-        panel = QFrame(self)
-        panel.setObjectName("panel")
-        self.panel = panel
-        outer.addWidget(panel)
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(8, 6, 8, 8)
-        lay.setSpacing(6)
-
-        # Cabecera (arrastrar + plegar)
-        header = _Header(self)
-        header.setMinimumWidth(self.col_width)
-        self._header = header
-        hl = QHBoxLayout(header)
-        hl.setContentsMargins(0, 0, 0, 0)
-        # Nombre de la clase abierta y un punto si hay cambios sin guardar (sin ocupar otra fila)
-        self.title = title = QLabel()
-        title.setObjectName("title")
-        title.setTextFormat(Qt.TextFormat.RichText)
-        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        hl.addWidget(title, 1)
-        small = int(22 * self.k)
-        self.touch_btn = self._tool_button("touch", "Modo táctil: botones y menús más grandes para usar con el dedo\n"
-                                                    "(dos dedos: deshacer · tres dedos: rehacer)", checkable=True)
-        self.touch_btn.setFixedSize(small, small)
-        self.touch_btn.setIconSize(QSize(int(16 * self.k), int(16 * self.k)))
-        self.touch_btn.clicked.connect(lambda c: self.ctrl.set_touch_mode(c))
-        hl.addWidget(self.touch_btn)
-        self.collapse_btn = self._tool_button("chevron_up", "Plegar / desplegar la barra")
-        self.collapse_btn.setFixedSize(small, small)
-        self.collapse_btn.setIconSize(QSize(int(16 * self.k), int(16 * self.k)))
-        self.collapse_btn.clicked.connect(self.toggle_collapsed)
-        hl.addWidget(self.collapse_btn)
-        self.quit_btn = self._tool_button("power", "Salir de Pizarra Virtual")
-        self.quit_btn.setFixedSize(small, small)
-        self.quit_btn.setIconSize(QSize(int(16 * self.k), int(16 * self.k)))
-        self.quit_btn.clicked.connect(self.ctrl.quit)
-        hl.addWidget(self.quit_btn)
-        lay.addWidget(header)
-        title.ensurePolished()
-        # (por partes: con escalado de Windows, los redondeos de la suma recortaban «Pizarra»)
-        fm = title.fontMetrics()
-        self._name_width = fm.horizontalAdvance("Pizarra") + 2
-        title.setMinimumWidth(fm.horizontalAdvance("⠿ ") + self._name_width + fm.horizontalAdvance(" ●") + 2)
-        self.sync_title()
-
-        # Cuerpo. Barra avanzada: dos bloques que en pantallas bajas (p. ej. 1366x768 al 150 %) se
-        # colocan uno al lado del otro. Barra básica: igual, solo con lo más usado.
-        self.body = QWidget()
-        body_lay = QVBoxLayout(self.body)
-        body_lay.setContentsMargins(0, 0, 0, 0)
-        body_lay.setSpacing(4)
-        # Arriba de todo, los tres estados de la pizarra: el resaltado es el actual
-        self.top = QWidget()
-        self.top_layout = QHBoxLayout(self.top)
-        self.top_layout.setContentsMargins(0, 0, 0, 0)
-        self.top_layout.setSpacing(3)
-        body_lay.addWidget(self.top)
-        self.cols = QWidget()
-        self.body_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self.cols)
-        self.body_layout.setContentsMargins(0, 0, 0, 0)
-        self.body_layout.setSpacing(6)
-        body_lay.addWidget(self.cols)
-        columns = []
-        for _ in range(2):
-            col = QWidget()
-            col.setFixedWidth(self.col_width)
-            col_lay = QVBoxLayout(col)
-            col_lay.setContentsMargins(0, 0, 0, 0)
-            col_lay.setSpacing(4)
-            self.body_layout.addWidget(col, 0, Qt.AlignmentFlag.AlignTop)
-            columns.append(col_lay)
-        self._columns = [lay_.parentWidget() for lay_ in columns]
-        lay.addWidget(self.body)
-
-        widgets = self._create_widgets()
-        for b in (self.draw_btn, self.mouse_btn, self.hide_btn):
-            self.top_layout.addWidget(b, 1)
-        if self.basic:
-            self._layout_basic(*columns)
-        else:
-            self._layout_advanced(*columns)
-        # Lo que esta barra no muestra queda guardado en un contenedor oculto: sigue existiendo
-        # (sync() lo actualiza y sus menús funcionan), pero nunca se ve.
-        self._spare = QWidget(self)
-        self._spare.hide()
-        for w in widgets:
-            if w.parentWidget() is None:
-                w.setParent(self._spare)
-        self.placement.set_two_columns(False)
-
-    def _wide_button(self, icon_name: str, tip: str, height: int = 30) -> QToolButton:
-        """Botón con icono y texto que ocupa todo el ancho de la columna."""
-        b = QToolButton()
-        b.setObjectName("mode")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        b.setIcon(icons.icon(icon_name))
-        b.setIconSize(QSize(int(18 * self.k), int(18 * self.k)))
-        b.setFixedHeight(int(height * self.k))
-        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        b.setToolTip(tip)
-        return b
-
-    def _state_button(self, icon_name: str, text: str, tip: str, slot) -> QToolButton:
-        """Uno de los tres botones de estado (icono con su nombre debajo)."""
-        b = self._wide_button(icon_name, tip, 38)
-        b.setObjectName("seg")
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        b.setText(text)
-        b.setCheckable(True)
-
-        def clicked():
-            slot()
-            self.sync()  # (pulsar el que ya estaba activo no lo apaga)
-
-        b.clicked.connect(clicked)
-        return b
-
-    def _create_widgets(self) -> list[QWidget]:
-        """Crea todos los controles (los dos modos de barra usan los mismos); devuelve la lista."""
-        c = self.ctrl
-        # Estado de la pizarra: dibujar, ratón libre u oculta (siempre hay uno resaltado: el actual)
-        self.draw_btn = self._state_button("pencil", "Dibujar", "Dibujar sobre la pantalla (Ctrl+Alt+D)",
-                                           lambda: c.set_drawing(True))
-        self.mouse_btn = self._state_button("mouse", "Ratón", "Ratón libre: lo dibujado sigue a la vista y los clics\n"
-                                                              "llegan a las ventanas de debajo (Ctrl+Alt+D o Esc)",
-                                            c.use_mouse)
-        self.hide_btn = self._state_button("eye_off", "Ocultar", "Ocultar todo lo dibujado; otra vez, vuelve a como\n"
-                                                                 "estaba (Ctrl+Alt+H)", c.toggle_visible)
-
-        # Herramientas
-        self.tool_group = QButtonGroup(self)
-        self.tool_group.setExclusive(True)
-        self.tool_buttons: dict[Tool, QToolButton] = {}
-        for tool in MAIN_TOOLS:
-            spec = TOOL_SPECS[tool]
-            b = self._tool_button(spec.icon, f"{spec.label}  [{spec.key}]", checkable=True)
-            b.clicked.connect(lambda _=False, t=tool: c.set_tool(t))
-            self.tool_group.addButton(b)
-            self.tool_buttons[tool] = b
-        self.more_shapes_btn = self._menu_button("shapes_more", "Más figuras: polígonos, rombo, estrella, ejes,\n"
-                                                                 "flecha doble, flecha curva, llave…", self.menus.build_shapes_menu)
-        self.stamp_btn = self._menu_button("stamp", "Sellos: ✔, ✘, estrella, carita, números, ?  [S]",
-                                           self.menus.build_stamps_menu)
-        self.templates_btn = self._menu_button("templates", "Plantillas: mapa conceptual, línea de tiempo,\n"
-                                                            "diagramas de Venn, tablas, esquema de redacción…",
-                                               self.menus.build_templates_menu, checkable=False)
-        spec = TOOL_SPECS[Tool.SELECT]
-        self.select_btn = self._tool_button(spec.icon, "Seleccionar y mover  [A]\nClic en algo o arrastra un lazo; "
-                                                       "arrastra para mover, la esquina para cambiar el tamaño.\n"
-                                                       "Supr: eliminar · Ctrl+D: duplicar · Ctrl+A: todo",
-                                            checkable=True)
-        self.select_btn.clicked.connect(lambda: c.set_tool(Tool.SELECT))
-        self.tool_group.addButton(self.select_btn)
-        self.tool_buttons[Tool.SELECT] = self.select_btn
-        self.timer_btn = self._menu_button("timer", "Temporizador en pantalla (cuenta regresiva o cronómetro)",
-                                           self.menus.build_timer_menu, checkable=False)
-        self.paste_btn = self._tool_button("paste", "Pegar una imagen o un texto copiado  [Ctrl+V]")
-        self.paste_btn.clicked.connect(lambda: c.paste())
-        self.note_btn = self._menu_button("note", "Nota adhesiva  [O]: haz clic donde quieras pegarla y escribe.\n"
-                                                  "Elige aquí el color del papel.", self.menus.build_notes_menu)
-        self.instruments_btn = self._menu_button(
-            "ruler", "Instrumentos de geometría: regla [I], transportador [Y] y compás [Mayús+C].\n"
-                     "Arrástralos para moverlos; el botón azul los gira. Un trazo que empieza\n"
-                     "junto a la regla sale recto; el compás dibuja al girar la punta del lápiz.",
-            self.menus.build_instruments_menu)
-        # Barra básica: un solo botón con lo demás (fondo, pauta, figuras, presentación, páginas…)
-        self.more_btn = self._menu_button("more", "Más: fondo y pauta de la pizarra, más figuras, presentación\n"
-                                                  "(foco, cortina, temporizador, zoom), páginas, capturas y sesión",
-                                          self.menus.build_basic_menu)
-
-        # Opciones de la herramienta
-        self.brush_combo = QComboBox()
-        self.brush_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.brush_combo.setToolTip("Tipo de pincel [B]")
-        for bt, label in BRUSH_LABELS.items():
-            self.brush_combo.addItem(label, bt.value)
-        self.brush_combo.currentIndexChanged.connect(
-            lambda i: c.set_brush_type(BrushType(self.brush_combo.itemData(i))))
-
-        def option(text: str, tip: str, slot) -> QToolButton:
-            b = QToolButton()
-            b.setText(text)
-            b.setCheckable(True)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setToolTip(tip)
-            b.setFixedHeight(int(24 * self.k))
-            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            b.clicked.connect(slot)
-            return b
-
-        self.fill_btn = option("Relleno", "Figuras rellenas [R]", lambda on: c.set_fill(on))
-        # Formas perfectas (reconocimiento de formas): opción que se activa a voluntad
-        self.recognize_btn = option("Formas perfectas",
-                                    "Formas perfectas [G]: al soltar el trazo, las líneas, círculos,\n"
-                                    "rectángulos y polígonos dibujados a mano se vuelven figuras exactas.\n"
-                                    "Desactívalo para dibujar libremente.", lambda on: c.set_recognize_shapes(on))
-        small_font = QFont(self.recognize_btn.font())
-        small_font.setPixelSize(int(10 * self.k))
-        self.recognize_btn.setFont(small_font)
-        self.bold_btn = option("Negrita", "Texto en negrita", lambda on: c.set_text_bold(on))
-        self.bold_btn.setIcon(icons.icon("bold"))
-        self.bold_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-
-        # Color
-        self.color_btn = QPushButton()
-        self.color_btn.setObjectName("current")
-        self.color_btn.setFixedHeight(int(26 * self.k))
-        self.color_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.color_btn.setToolTip("Elegir color personalizado [C]")
-        self.color_btn.clicked.connect(self.pick_color)
-        self.swatches = QWidget()
-        sw = QGridLayout(self.swatches)
-        sw.setContentsMargins(0, 0, 0, 0)
-        sw.setSpacing(4)
-        self.swatch_buttons: list[QPushButton] = []
-        self._swatch_colors: list[str] = []  # (los pone sync(): dependen del fondo)
-        for idx in range(len(PALETTE)):
-            b = QPushButton()
-            b.setObjectName("swatch")
-            b.setFixedSize(int(22 * self.k), int(22 * self.k))
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(lambda _=False, i=idx: c.set_color(QColor(self._swatch_colors[i])))
-            self.swatch_buttons.append(b)
-            sw.addWidget(b, idx // 4, idx % 4)
-
-        # Barra básica: opciones de la herramienta (la avanzada las muestra directamente)
-        self.opts_btn = self._menu_button("options", "Opciones de la herramienta: tipo de pincel, formas\n"
-                                                     "perfectas, relleno, negrita y opacidad",
-                                          self.menus.build_options_menu, checkable=False)
-        self.opts_btn.setFixedHeight(int(26 * self.k))
-
-        # Grosor y opacidad
-        self.size_label = QLabel()
-        self.size_slider = QSlider(Qt.Orientation.Horizontal)
-        self.size_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.size_slider.setToolTip("Grosor (rueda del ratón sobre la pizarra, o teclas + / -)")
-        self.size_slider.valueChanged.connect(lambda v: c.set_size(v))
-        self.opacity_label = QLabel()
-        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.opacity_slider.setRange(5, 100)
-        self.opacity_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.opacity_slider.setToolTip("Opacidad (Mayús + rueda del ratón)")
-        self.opacity_slider.valueChanged.connect(lambda v: c.set_opacity(v))
-
-        # Fondo y pauta (sin rótulo: la barra debe caber en pantallas bajas)
-        self.bg_combo = QComboBox()
-        self.bg_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.bg_combo.setToolTip("Fondo de la pizarra: transparente, oscurecer el escritorio, blanca o verde")
-        for key, label in BACKGROUNDS.items():
-            self.bg_combo.addItem(label, key)
-        self.bg_combo.currentIndexChanged.connect(lambda i: c.set_background(self.bg_combo.itemData(i)))
-        self.pattern_combo = QComboBox()
-        self.pattern_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.pattern_combo.setToolTip("Pauta de la página: cuadrícula, rayado, caligrafía, plano cartesiano…")
-        for key, label in PATTERNS.items():
-            self.pattern_combo.addItem(label, key)
-        self.pattern_combo.currentIndexChanged.connect(lambda i: c.set_pattern(self.pattern_combo.itemData(i)))
-
-        # Presentación
-        self.spot_btn = self._tool_button("spotlight", "Foco: oscurece todo menos alrededor del cursor\n"
-                                                       "[F / Ctrl+Alt+F] · Alt + rueda: tamaño\n"
-                                                       "Clic derecho o Mayús+F: círculo o rectángulo", checkable=True)
-        self.spot_btn.clicked.connect(lambda: c.toggle_spotlight())
-        self.spot_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.spot_btn.customContextMenuRequested.connect(self.menus.show_spotlight_menu)
-        self.curtain_btn = self._menu_button("curtain", "Cortina: tapa la pantalla y se descubre poco a poco\n"
-                                                         "desde arriba, abajo, la izquierda o la derecha.\n"
-                                                         "[V] quitar/poner · [Mayús+V] cambiar de lado ·\n"
-                                                         "arrástrala o usa las flechas", self.menus.build_curtain_menu)
-        spec = TOOL_SPECS[Tool.COVER]
-        self.cover_btn = self._tool_button(spec.icon, "Tapar zona  [H]: arrastra para tapar una parte (p. ej. las\n"
-                                                      "respuestas); un clic sobre ella la descubre.", checkable=True)
-        self.cover_btn.clicked.connect(lambda: c.set_tool(Tool.COVER))
-        self.tool_group.addButton(self.cover_btn)
-        self.tool_buttons[Tool.COVER] = self.cover_btn
-        self.highlight_btn = self._tool_button("highlight", "Resaltar el cursor y los clics [M / Ctrl+Alt+M]",
-                                               checkable=True)
-        self.highlight_btn.clicked.connect(lambda: c.toggle_highlight())
-        self.keys_btn = self._tool_button("keys", "Mostrar en pantalla los atajos que se pulsan\n"
-                                                  "(Ctrl + C, Alt + Tab, Intro…) [Ctrl+Alt+K].\n"
-                                                  "El texto que se escribe no se muestra.", checkable=True)
-        self.keys_btn.clicked.connect(lambda: c.toggle_show_keys())
-
-        # Páginas
-        self.page_label = QLabel()
-        self.page_label.setObjectName("section")
-        self.prev_btn = self._tool_button("page_prev", "Página anterior [RePág]")
-        self.prev_btn.clicked.connect(c.prev_page)
-        self.next_btn = self._tool_button("page_next", "Página siguiente [AvPág]")
-        self.next_btn.clicked.connect(c.next_page)
-        self.add_page_btn = self._tool_button("page_add", "Página nueva [N]")
-        self.add_page_btn.clicked.connect(c.new_page)
-
-        # Barra básica: «1/3» entre las flechas, con el menú de la página
-        self.page_btn = self._menu_button("page_add", "Página actual y total: añadir o eliminar páginas",
-                                          self.menus.build_page_menu, checkable=False)
-        self.page_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-
-        # Acciones
-        self.undo_btn = self._tool_button("undo", "Deshacer (Ctrl+Z)")
-        self.undo_btn.clicked.connect(c.undo)
-        self.redo_btn = self._tool_button("redo", "Rehacer (Ctrl+Y)")
-        self.redo_btn.clicked.connect(c.redo)
-        self.clear_btn = self._tool_button("trash", "Borrar todo (Supr)")
-        self.clear_btn.clicked.connect(c.clear_all)
-        self.capture_btn = self._tool_button("camera", "Captura de pantalla y recortar zona [X]")
-        self.capture_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.capture_btn.setMenu(c.build_capture_menu(self.capture_btn))
-        self.folder_btn = self._tool_button("file", "Sesión: abrir, guardar, exportar a PDF")
-        self.folder_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.folder_btn.setMenu(c.build_file_menu(self.folder_btn))
-        self.zoom_btn = self._tool_button("zoom", "Zoom: ampliar la zona bajo el cursor (Z / Ctrl+Alt+Z)",
-                                          checkable=True)
-        self.zoom_btn.clicked.connect(lambda: c.toggle_zoom())
-        self.help_btn = self._tool_button("help", "Ayuda: atajos de teclado (F1) y manual de usuario")
-        self.help_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        help_menu = QMenu(self.help_btn)
-        help_menu.addAction(icons.icon("help"), "Atajos de teclado\tF1", c.show_help)
-        help_menu.addAction(icons.icon("pdf"), "Manual de usuario (PDF)", c.open_manual)
-        self.help_btn.setMenu(help_menu)
-
-        # Barra básica ↔ avanzada
-        if self.basic:
-            self.layout_btn = self._wide_button("options", "Mostrar todas las herramientas y opciones (barra avanzada)",
-                                                26)
-            self.layout_btn.setText("Más opciones")
-            self.layout_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        else:
-            self.layout_btn = self._tool_button("options", "Barra básica: solo las herramientas más usadas\n"
-                                                           "(más pequeña, para pantallas de poca resolución)")
-        self.layout_btn.clicked.connect(lambda: c.set_basic_toolbar(not self.basic))
-
-        return [w for w in vars(self).values() if isinstance(w, QWidget) and w is not self] + \
-            list(self.tool_buttons.values())
-
-    @staticmethod
-    def _add_grid(col: QVBoxLayout, buttons, cols: int = 3) -> None:
-        """Botones en filas de ``cols``, centrados en la columna."""
-        grid = QGridLayout()
-        grid.setSpacing(4)
-        for i, b in enumerate(buttons):
-            grid.addWidget(b, i // cols, i % cols)
-        col.addLayout(grid)
-        col.setAlignment(grid, Qt.AlignmentFlag.AlignHCenter)
-
-    def _layout_advanced(self, c1: QVBoxLayout, c2: QVBoxLayout) -> None:
-        """Barra avanzada: todas las herramientas y opciones."""
-        self._add_grid(c1, [self.tool_buttons[t] for t in MAIN_TOOLS] + [
-            self.more_shapes_btn, self.stamp_btn, self.templates_btn, self.select_btn, self.note_btn,
-            self.instruments_btn])
-        for w in (self.brush_combo, self.fill_btn, self.recognize_btn, self.bold_btn, self.color_btn):
-            c1.addWidget(w)
-        c1.addWidget(self.swatches, 0, Qt.AlignmentFlag.AlignHCenter)
-        for w in (self.size_label, self.size_slider, self.opacity_label, self.opacity_slider, self.bg_combo,
-                  self.pattern_combo):
-            c2.addWidget(w)
-        self._add_grid(c2, (self.spot_btn, self.curtain_btn, self.cover_btn, self.highlight_btn,
-                            self.keys_btn, self.timer_btn))
-        c2.addWidget(self.page_label)
-        pages = QHBoxLayout()
-        pages.setSpacing(4)
-        for b in (self.prev_btn, self.next_btn, self.add_page_btn):
-            pages.addWidget(b)
-        c2.addLayout(pages)
-        c2.setAlignment(pages, Qt.AlignmentFlag.AlignHCenter)
-        self._add_grid(c2, (self.undo_btn, self.redo_btn, self.clear_btn, self.zoom_btn, self.capture_btn,
-                            self.paste_btn, self.folder_btn, self.help_btn, self.layout_btn))
-
-    def _layout_basic(self, c1: QVBoxLayout, c2: QVBoxLayout) -> None:
-        """Barra básica: lo más usado; lo demás, en el menú «Más»."""
-        self._add_grid(c1, [self.tool_buttons[t] for t in BASIC_TOOLS] + [self.note_btn, self.more_btn])
-        self._add_grid(c1, (self.undo_btn, self.redo_btn, self.clear_btn))
-        color = QHBoxLayout()
-        color.setSpacing(4)
-        color.addWidget(self.color_btn, 1)
-        color.addWidget(self.opts_btn)
-        c2.addLayout(color)
-        c2.addWidget(self.swatches, 0, Qt.AlignmentFlag.AlignHCenter)
-        c2.addWidget(self.size_label)
-        c2.addWidget(self.size_slider)
-        self._add_grid(c2, (self.prev_btn, self.page_btn, self.next_btn))
-        c2.addWidget(self.layout_btn)
 
     # ------------------------------------------------------------------ acciones
 
@@ -535,87 +94,16 @@ class Toolbar(QWidget):
         self.title.setToolTip(f"<p>{html.escape(c.file_state())}</p><p>Arrastra desde aquí para mover la barra</p>")
 
     def sync(self) -> None:
-        c = self.ctrl
         self.sync_title()
-        spec = TOOL_SPECS[c.tool]
         widgets = (self.brush_combo, self.size_slider, self.opacity_slider, self.bg_combo, self.pattern_combo)
         for w in widgets:
             w.blockSignals(True)
         try:
-            if c.tool in self.tool_buttons:
-                self.tool_group.setExclusive(True)
-                self.tool_buttons[c.tool].setChecked(True)
-            else:  # figura del menú o sello: ningún botón principal marcado
-                self.tool_group.setExclusive(False)
-                for b in self.tool_buttons.values():
-                    b.setChecked(False)
-            self.more_shapes_btn.setChecked(c.tool in EXTRA_SHAPES)
-            self.more_shapes_btn.setIcon(icons.icon(TOOL_SPECS[c.extra_shape].icon if c.tool in EXTRA_SHAPES
-                                                    else "shapes_more"))
-            self.stamp_btn.setChecked(c.tool == Tool.STAMP)
-            self.note_btn.setChecked(c.tool == Tool.NOTE)
-            self.instruments_btn.setChecked(c.any_instrument)
-            self.keys_btn.setChecked(c.show_keys)
-            self.touch_btn.setChecked(c.touch_mode)
-            self.stamp_btn.setIcon(icons.icon("stamp_" + c.stamp_kind if c.tool == Tool.STAMP else "stamp"))
-            self.draw_btn.setChecked(c.visible and c.drawing)
-            self.mouse_btn.setChecked(c.visible and not c.drawing)
-            self.hide_btn.setChecked(not c.visible)
-            self.opts_btn.setEnabled(self.menus.has_options())
-            # (de la página 100 en adelante no caben los dos números: solo el actual; el total, al pulsarlo)
-            pages = f"{c.page_index + 1}/{len(c.pages)}"
-            fits = self.page_btn.fontMetrics().horizontalAdvance(pages) <= self.page_btn.width() - 2
-            self.page_btn.setText(pages if fits else str(c.page_index + 1))
-
-            self.brush_combo.setVisible(c.tool == Tool.BRUSH)
-            self.brush_combo.setCurrentIndex(self.brush_combo.findData(c.brush_type.value))
-
-            self.fill_btn.setVisible(c.tool in FILLABLE_SHAPES)
-            self.fill_btn.setChecked(c.fill_shapes)
-            self.recognize_btn.setVisible(c.tool in RECOGNIZABLE_TOOLS)
-            self.recognize_btn.setChecked(c.recognize_shapes)
-            self.bold_btn.setVisible(c.tool in (Tool.TEXT, Tool.NOTE))
-            self.bold_btn.setChecked(c.text_bold)
-
-            col = c.color
-            text_color = "#000000" if col.lightness() > 140 else "#ffffff"
-            css = f"background: {col.name()}; color: {text_color};"
-            if css != self._color_css:  # (cambiar la hoja de estilo re-estiliza y repinta el botón)
-                self._color_css = css
-                self.color_btn.setText(color_name(col.name()))
-                self.color_btn.setStyleSheet(css)
-            palette = palette_for(c.background)
-            if palette != self._swatch_colors:
-                self._swatch_colors = palette
-                for b, name in zip(self.swatch_buttons, palette):
-                    b.setToolTip(color_name(name))
-                    b.setStyleSheet(f"background: {name};")
-
-            self.size_slider.setRange(spec.min_size, spec.max_size)
-            self.size_slider.setValue(int(c.size_for(c.tool)))
-            what = {Tool.TEXT: "Letra", Tool.NOTE: "Letra", Tool.LASER: "Tamaño",
-                    Tool.STAMP: "Tamaño"}.get(c.tool, "Grosor")
-            self.size_label.setText(f"{what}: {int(c.size_for(c.tool))} px")
-            self.size_label.setToolTip(spec.label)
-            sized = c.tool not in UNSIZED_TOOLS  # seleccionar y tapar zona no tienen grosor
-            self.size_label.setVisible(sized)
-            self.size_slider.setVisible(sized)
-
-            self.opacity_label.setVisible(spec.has_opacity)
-            self.opacity_slider.setVisible(spec.has_opacity)
-            self.opacity_slider.setValue(int(c.opacity_for(c.tool)))
-            self.opacity_label.setText(f"Opacidad: {int(c.opacity_for(c.tool))} %")
-
-            self.bg_combo.setCurrentIndex(max(0, self.bg_combo.findData(c.background)))
-            self.pattern_combo.setCurrentIndex(max(0, self.pattern_combo.findData(c.pattern)))
-            self.spot_btn.setChecked(c.spotlight)
-            self.curtain_btn.setChecked(c.curtain_active)
-            self.highlight_btn.setChecked(c.highlight)
-            self.page_label.setText(f"PÁGINA {c.page_index + 1} DE {len(c.pages)}")
-            self.prev_btn.setEnabled(c.page_index > 0)
-            self.next_btn.setEnabled(c.page_index < len(c.pages) - 1)
-            self.more_btn.setChecked(c.tool not in BASIC_TOOLS and c.tool != Tool.NOTE)
-            self.zoom_btn.setChecked(c.zoom_active)
+            self._sync_tools()
+            self._sync_options()
+            self._sync_color()
+            self._sync_sliders()
+            self._sync_page()
         finally:
             for w in widgets:
                 w.blockSignals(False)
@@ -629,12 +117,103 @@ class Toolbar(QWidget):
         if self.isVisible():
             self.keep_on_screen()
 
+    def _sync_tools(self) -> None:
+        """Herramienta activa y estado de la pizarra."""
+        c = self.ctrl
+        if c.tool in self.tool_buttons:
+            self.tool_group.setExclusive(True)
+            self.tool_buttons[c.tool].setChecked(True)
+        else:  # figura del menú o sello: ningún botón principal marcado
+            self.tool_group.setExclusive(False)
+            for b in self.tool_buttons.values():
+                b.setChecked(False)
+        self.more_shapes_btn.setChecked(c.tool in EXTRA_SHAPES)
+        self.more_shapes_btn.setIcon(icons.icon(TOOL_SPECS[c.extra_shape].icon if c.tool in EXTRA_SHAPES
+                                                else "shapes_more"))
+        self.stamp_btn.setChecked(c.tool == Tool.STAMP)
+        self.note_btn.setChecked(c.tool == Tool.NOTE)
+        self.instruments_btn.setChecked(c.any_instrument)
+        self.keys_btn.setChecked(c.show_keys)
+        self.touch_btn.setChecked(c.touch_mode)
+        self.stamp_btn.setIcon(icons.icon("stamp_" + c.stamp_kind if c.tool == Tool.STAMP else "stamp"))
+        self.draw_btn.setChecked(c.visible and c.drawing)
+        self.mouse_btn.setChecked(c.visible and not c.drawing)
+        self.hide_btn.setChecked(not c.visible)
+        self.opts_btn.setEnabled(self.menus.has_options())
+        # (de la página 100 en adelante no caben los dos números: solo el actual; el total, al pulsarlo)
+        pages = f"{c.page_index + 1}/{len(c.pages)}"
+        fits = self.page_btn.fontMetrics().horizontalAdvance(pages) <= self.page_btn.width() - 2
+        self.page_btn.setText(pages if fits else str(c.page_index + 1))
+
+    def _sync_options(self) -> None:
+        """Opciones de la herramienta."""
+        c = self.ctrl
+        self.brush_combo.setVisible(c.tool == Tool.BRUSH)
+        self.brush_combo.setCurrentIndex(self.brush_combo.findData(c.brush_type.value))
+
+        self.fill_btn.setVisible(c.tool in FILLABLE_SHAPES)
+        self.fill_btn.setChecked(c.fill_shapes)
+        self.recognize_btn.setVisible(c.tool in RECOGNIZABLE_TOOLS)
+        self.recognize_btn.setChecked(c.recognize_shapes)
+        self.bold_btn.setVisible(c.tool in (Tool.TEXT, Tool.NOTE))
+        self.bold_btn.setChecked(c.text_bold)
+
+    def _sync_color(self) -> None:
+        """Color actual y paleta (depende del fondo)."""
+        c = self.ctrl
+        col = c.color
+        text_color = "#000000" if col.lightness() > 140 else "#ffffff"
+        css = f"background: {col.name()}; color: {text_color};"
+        if css != self._color_css:  # (cambiar la hoja de estilo re-estiliza y repinta el botón)
+            self._color_css = css
+            self.color_btn.setText(color_name(col.name()))
+            self.color_btn.setStyleSheet(css)
+        palette = palette_for(c.background)
+        if palette != self._swatch_colors:
+            self._swatch_colors = palette
+            for b, name in zip(self.swatch_buttons, palette):
+                b.setToolTip(color_name(name))
+                b.setStyleSheet(f"background: {name};")
+
+    def _sync_sliders(self) -> None:
+        """Grosor y opacidad."""
+        c = self.ctrl
+        spec = TOOL_SPECS[c.tool]
+        self.size_slider.setRange(spec.min_size, spec.max_size)
+        self.size_slider.setValue(int(c.size_for(c.tool)))
+        what = {Tool.TEXT: "Letra", Tool.NOTE: "Letra", Tool.LASER: "Tamaño",
+                Tool.STAMP: "Tamaño"}.get(c.tool, "Grosor")
+        self.size_label.setText(f"{what}: {int(c.size_for(c.tool))} px")
+        self.size_label.setToolTip(spec.label)
+        sized = c.tool not in UNSIZED_TOOLS  # seleccionar y tapar zona no tienen grosor
+        self.size_label.setVisible(sized)
+        self.size_slider.setVisible(sized)
+
+        self.opacity_label.setVisible(spec.has_opacity)
+        self.opacity_slider.setVisible(spec.has_opacity)
+        self.opacity_slider.setValue(int(c.opacity_for(c.tool)))
+        self.opacity_label.setText(f"Opacidad: {int(c.opacity_for(c.tool))} %")
+
+    def _sync_page(self) -> None:
+        """Fondo, presentación, páginas y zoom."""
+        c = self.ctrl
+        self.bg_combo.setCurrentIndex(max(0, self.bg_combo.findData(c.background)))
+        self.pattern_combo.setCurrentIndex(max(0, self.pattern_combo.findData(c.pattern)))
+        self.spot_btn.setChecked(c.spotlight)
+        self.curtain_btn.setChecked(c.curtain_active)
+        self.highlight_btn.setChecked(c.highlight)
+        self.page_label.setText(f"PÁGINA {c.page_index + 1} DE {len(c.pages)}")
+        self.prev_btn.setEnabled(c.page_index > 0)
+        self.next_btn.setEnabled(c.page_index < len(c.pages) - 1)
+        self.more_btn.setChecked(c.tool not in BASIC_TOOLS and c.tool != Tool.NOTE)
+        self.zoom_btn.setChecked(c.zoom_active)
+
     def _sync_shaped(self) -> tuple:
         """Controles que sync() muestra u oculta según la herramienta."""
         return (self.brush_combo, self.fill_btn, self.recognize_btn, self.bold_btn, self.size_label,
                 self.size_slider, self.opacity_label, self.opacity_slider)
 
-    # ------------------------------------------------------------------ posición
+    # ------------------------------------------------------------------ ventana
 
     def dispose(self) -> None:
         """La barra se va a sustituir: sus atajos dejan de responder ya (antes de destruirla)."""
