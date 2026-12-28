@@ -35,7 +35,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from . import instruments, render, shape_recognition, winutil
+from . import render, shape_recognition, winutil
 from .forward import forward
 from .items import (
     ClearItem, CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, TransformItem,
@@ -44,6 +44,7 @@ from .items import (
 from .overlay_crop import Cropper
 from .overlay_curtain import Curtain
 from .overlay_effects import Effects
+from .overlay_instruments import InstrumentHost
 from .overlay_part import TRANSPARENT, new_image, now_ms
 from .overlay_zoom import Zoom
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
@@ -61,7 +62,6 @@ TOUCH_TAP_MS = 500      # duración máxima de un toque con dos o tres dedos
 PALM_SIZE = 70          # px: un contacto más ancho es la palma (o el canto de la mano) → goma
 PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma llegue tarde
 TOUCH_MOUSE_ECHO_MS = 400  # el ratón que Windows simula de un toque llega justo después de él
-COMPASS_PRESSURE = 1.0  # el compás dibuja con presión constante (trazo del grosor elegido)
 CHECKPOINT_BEHIND = 24  # el punto de control del lienzo queda unos elementos antes del final...
 CHECKPOINT_MIN = 40     # ...y solo se usa con historiales largos
 
@@ -132,6 +132,17 @@ class Overlay(QWidget):
     _pan_to = forward("zoom_view")
     _end_pan = forward("zoom_view")
     _touch_pinch = forward("zoom_view")
+    instruments = forward("geometry_kit")
+    px_per_cm = forward("geometry_kit")
+    show_instrument = forward("geometry_kit")
+    hide_instrument = forward("geometry_kit")
+    instrument_at = forward("geometry_kit")
+    guide_at = forward("geometry_kit")
+    _inst = forward("geometry_kit")
+    _instrument_press = forward("geometry_kit")
+    _instrument_move = forward("geometry_kit")
+    _instrument_release = forward("geometry_kit")
+    _paint_instruments = forward("geometry_kit")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -212,10 +223,6 @@ class Overlay(QWidget):
         self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
         self._cover: CoverItem | None = None  # vista previa mientras se arrastra
 
-        # Instrumentos de geometría visibles en esta pantalla (tipo -> instrumento), el que se
-        # está arrastrando y la guía del trazo en curso (regla o transportador)
-        self.instruments: dict[str, instruments.Instrument] = {}
-        self._inst: instruments.Instrument | None = None
         self._guide = None
         self._guided = False  # el trazo en curso lo guía un instrumento (no se «reconoce» como figura)
 
@@ -223,6 +230,7 @@ class Overlay(QWidget):
         self.screen_curtain = Curtain(self)
         self.cropper = Cropper(self)
         self.zoom_view = Zoom(self)
+        self.geometry_kit = InstrumentHost(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -479,109 +487,6 @@ class Overlay(QWidget):
         p.drawRoundedRect(box, 8, 8)
         p.setPen(QColor(255, 255, 255))
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
-        p.restore()
-
-    # ------------------------------------------------------------------ instrumentos de geometría
-
-    def px_per_cm(self) -> float:
-        return instruments.px_per_cm(self._screen)
-
-    def show_instrument(self, kind: str) -> instruments.Instrument:
-        """Pone el instrumento en el centro de lo que se ve (si ya estaba, lo deja donde está)."""
-        inst = self.instruments.get(kind)
-        if inst is None:
-            center = self.to_canvas(QPointF(self.width() / 2, self.height() / 2))
-            z = self.zoom_factor  # con zoom, del tamaño de lo que se ve
-            inst = instruments.create(kind, center, self.width() / z, self.height() / z, self.px_per_cm(),
-                                      self.ctrl.touch_scale)
-            self.instruments[kind] = inst
-        self.update(self._view_rect(inst.bounds(self.ctrl.touch_scale)))
-        return inst
-
-    def hide_instrument(self, kind: str) -> None:
-        inst = self.instruments.get(kind)
-        if inst is None:
-            return
-        if inst is self._inst:
-            self.cancel_current()
-        del self.instruments[kind]
-        self.update(self._view_rect(inst.bounds(self.ctrl.touch_scale)))
-
-    def instrument_at(self, view: QPointF) -> tuple[instruments.Instrument, str] | None:
-        """Instrumento (el de más arriba) y parte bajo un punto de la ventana."""
-        if not self.instruments or not self.ctrl.drawing:
-            return None
-        pos, k = self.to_canvas(view), self.ctrl.touch_scale
-        for inst in reversed(list(self.instruments.values())):
-            part = inst.hit(pos, k)
-            if part is not None:
-                return inst, part
-        return None
-
-    def guide_at(self, pos: QPointF, width: float):
-        """Guía para un trazo que empieza en ``pos`` (junto al borde de un instrumento), o None."""
-        k = self.ctrl.touch_scale
-        for inst in reversed(list(self.instruments.values())):
-            guide = inst.guide(pos, k, width)
-            if guide is not None:
-                return guide
-        return None
-
-    def _instrument_press(self, view: QPointF, t: int) -> bool:
-        """Pulsación sobre un instrumento: lo mueve, gira, cierra… o, con el compás, dibuja."""
-        hit = self.instrument_at(view)
-        if hit is None:
-            return False
-        inst, part = hit
-        self.finish_current()
-        # El instrumento pasa a estar delante de los demás (el botón de cerrar actúa al soltar)
-        self.instruments[inst.kind] = self.instruments.pop(inst.kind)
-        pos = self.to_canvas(view)
-        inst.press(part, pos)
-        self._inst = inst
-        if part == "draw":  # compás: el trazo empieza en la punta del lápiz
-            c = self.ctrl
-            tool = c.tool if c.tool in GUIDED_TOOLS else Tool.BRUSH
-            self._guided = True
-            self._start_stroke(tool, c.color.getRgb(), float(c.size_for(tool)), c.opacity_for(tool) / 100.0,
-                               inst.pencil(), COMPASS_PRESSURE, t)
-        self.update(self._view_rect(inst.bounds(self.ctrl.touch_scale)))
-        return True
-
-    def _instrument_move(self, view: QPointF, t: int, modifiers) -> None:
-        inst, k = self._inst, self.ctrl.touch_scale
-        old = inst.bounds(k)
-        for q in inst.drag(self.to_canvas(view), modifiers):
-            if self._stroke is not None:
-                # Presión fija: el arco tiene el grosor elegido (la pluma no lo afina por la «velocidad»
-                # de los muchos puntos que llegan juntos)
-                self._add_point(q, COMPASS_PRESSURE, t)
-        self.update(self._view_rect(old.united(inst.bounds(k))))
-
-    def _instrument_release(self, view: QPointF, t: int, modifiers) -> None:
-        inst = self._inst
-        if inst.dragging == "close":
-            hit = self.instrument_at(view)
-            self.finish_current()
-            if hit == (inst, "close"):  # se soltó sobre el mismo botón
-                self.hide_instrument(inst.kind)
-                self.ctrl.instruments_changed()
-            return
-        self._instrument_move(view, t, modifiers)
-        self.finish_current()
-
-    def _paint_instruments(self, p: QPainter) -> None:
-        # En «Ratón libre» se apartan con la hoja (no se podrían mover ni cerrar); vuelven al dibujar
-        if not self.instruments or not self.ctrl.sheet_visible:
-            return
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        if self.zoom_active:
-            p.scale(self._zoom, self._zoom)
-            p.translate(-self._zoom_tl.x(), -self._zoom_tl.y())
-        for inst in self.instruments.values():
-            inst.paint(p, self.ctrl.touch_scale)
         p.restore()
 
     # ------------------------------------------------------------------ dibujo
