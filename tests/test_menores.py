@@ -210,7 +210,7 @@ def test_lost_release_does_not_leave_the_laser_stuck_to_the_cursor(ctrl):
 
 
 def test_laser_trail_keeps_only_the_last_points():
-    from pizarra_virtual import overlay
+    from pizarra_virtual import overlay_effects as overlay
 
     trail = overlay.LaserTrail(QPointF(0, 0), QColor(255, 0, 0), 8)
     for i in range(overlay.LASER_MAX_POINTS * 3):

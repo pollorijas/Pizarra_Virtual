@@ -478,7 +478,7 @@ def test_show_keys_displays_on_screen_and_counts_repeats(ctrl):
 
 
 def test_shown_keys_fade_out(ctrl, monkeypatch):
-    from pizarra_virtual import overlay
+    from pizarra_virtual import overlay_effects as overlay
 
     ov = _ov(ctrl)
     ov.show_key("Ctrl + Z", 1000.0)
