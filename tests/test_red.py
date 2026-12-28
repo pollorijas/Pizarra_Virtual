@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QSystemTrayIcon
 
 from pizarra_virtual import app as app_mod
-from pizarra_virtual import capture, controller_captures, controller_help, templates, winutil
+from pizarra_virtual import capture, controller_captures, controller_help, overlay_zoom, templates, winutil
 from pizarra_virtual.items import CoverItem, ImageItem, StrokeItem, TextItem
 from pizarra_virtual.tools import BrushType, Tool
 
@@ -294,6 +294,39 @@ def test_pattern_and_zoom_hint_are_painted(ctrl, monkeypatch):
     QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 80)
     img = _Shot(ov)
     assert img.pixelColor(ov.width() // 2, ov.height() - 28 - 6).lightness() < 90  # la ayuda, abajo en el centro
+
+
+def test_zoom_hint_goes_away_by_itself(ctrl, monkeypatch):
+    ov = _ov(ctrl)
+    monkeypatch.setattr(overlay_zoom, "_ZOOM_HINT_MS", 150)
+    _screen(monkeypatch)
+    ctrl.start_zoom()
+    QTest.qWait(controller_captures.CAPTURE_DELAY_MS + 500)
+    assert ov.zoom_active
+    assert _Shot(ov).pixelColor(ov.width() // 2, ov.height() - 28 - 6).lightness() > 90  # ya no tapa nada
+
+
+def test_a_destroyed_overlay_leaves_nothing_running(ctrl, qapp, monkeypatch):
+    """Al desconectar un monitor su pizarra se destruye: las partes y sus temporizadores, con ella."""
+    from PySide6.QtCore import QTimer
+
+    from pizarra_virtual.overlay import Overlay
+    from pizarra_virtual.overlay_part import OverlayPart
+
+    monkeypatch.setattr(overlay_zoom, "_ZOOM_HINT_MS", 100)
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda _t, e, _tb: errors.append(e))
+    ov = Overlay(ctrl, qapp.primaryScreen(), "otra")
+    parts = [v for v in vars(ov).values() if isinstance(v, OverlayPart)]
+    timers = ov.findChildren(QTimer)
+    assert len(parts) == 6 and timers
+    assert all(part.parent() is ov for part in parts)
+    ov.start_zoom(QImage(ov.size(), QImage.Format.Format_RGB32), QPointF(50, 50))
+    ov.deleteLater()
+    QApplication.sendPostedEvents(ov, QEvent.Type.DeferredDelete)
+    QTest.qWait(250)
+    assert not any(shiboken6.isValid(o) for o in [ov, *parts, *timers])
+    assert not errors
 
 
 # ---------------------------------------------------------------------- lápiz con cada herramienta

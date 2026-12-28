@@ -430,7 +430,16 @@ Pizarra_Virtual/
 │   ├── controller_tray.py        #   · icono junto al reloj y avisos
 │   ├── controller_help.py        #   · ayuda y manual
 │   ├── controller_part.py        #   · base común de esas partes
-│   ├── overlay.py                # Superposición por monitor: ratón, tableta, toques y lienzo
+│   ├── overlay.py                # Superposición por monitor: ratón, tableta, toques, texto y lienzo; reúne:
+│   ├── overlay_effects.py        #   · foco, resaltado del cursor y clics, teclas y láser
+│   ├── overlay_curtain.py        #   · cortina
+│   ├── overlay_zoom.py           #   · zoom y paso de coordenadas entre ventana y lienzo
+│   ├── overlay_crop.py           #   · recortar una zona
+│   ├── overlay_instruments.py    #   · regla, transportador y compás en la pantalla
+│   ├── overlay_selection.py      #   · seleccionar, mover y cambiar de tamaño
+│   ├── overlay_part.py           #   · base común de esas partes
+│   ├── cursors.py                # Cursores del lienzo (tamaño real de la herramienta, sello)
+│   ├── forward.py                # Reenvío de nombres del controlador y la superposición a sus partes
 │   ├── render.py                 # Rasterizado de pinceles, pluma, texto, figuras, sellos y pautas
 │   ├── templates.py              # Plantillas (mapa conceptual, línea de tiempo, Venn, tablas…)
 │   ├── shape_recognition.py      # «Formas perfectas»: reconocimiento de formas dibujadas a mano
