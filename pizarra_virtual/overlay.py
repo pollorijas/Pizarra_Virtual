@@ -41,6 +41,7 @@ from .items import (
     ClearItem, CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, TransformItem,
     transformed,
 )
+from .overlay_curtain import Curtain
 from .overlay_effects import Effects
 from .overlay_part import TRANSPARENT, new_image, now_ms
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
@@ -72,10 +73,6 @@ _ZOOM_HINT_MS = 2500
 _PEN_SMOOTHING_MOUSE = 0.45
 _PEN_SMOOTHING_TABLET = 0.65
 
-CURTAIN_COLOR = QColor(30, 32, 38)
-CURTAIN_GRAB = 22                 # px alrededor del borde de la cortina para arrastrarla
-CURTAIN_HINTS = {"top": "▼ arrastra o ↓ ↑", "bottom": "▲ arrastra o ↑ ↓",
-                 "left": "▶ arrastra o → ←", "right": "◀ arrastra o ← →"}
 COVER_MIN = 8                     # lado mínimo (px) de una zona tapada; menos es un clic
 CROP_DIM = QColor(0, 0, 0, 120)
 WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
@@ -102,6 +99,15 @@ class Overlay(QWidget):
     _laser_press = forward("effects")
     _laser_move = forward("effects")
     _laser_release = forward("effects")
+    curtain = forward("screen_curtain")
+    curtain_side = forward("screen_curtain")
+    curtain_edge = forward("screen_curtain")
+    set_curtain = forward("screen_curtain")
+    _curtain_drag = forward("screen_curtain")
+    _paint_curtain = forward("screen_curtain")
+    _curtain_hit = forward("screen_curtain")
+    _curtain_press = forward("screen_curtain")
+    _curtain_move = forward("screen_curtain")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -197,10 +203,6 @@ class Overlay(QWidget):
         self._crop_from: QPointF | None = None
         self._crop_rect = QRectF()
 
-        # Efectos de presentación
-        self.curtain: float | None = None  # cuánto se ha descubierto (px); None = sin cortina
-        self.curtain_side = "top"  # lado desde el que se descubre: top, bottom, left o right
-        self._curtain_drag: float | None = None  # desplazamiento entre el ratón y el borde
         # Instrumentos de geometría visibles en esta pantalla (tipo -> instrumento), el que se
         # está arrastrando y la guía del trazo en curso (regla o transportador)
         self.instruments: dict[str, instruments.Instrument] = {}
@@ -209,6 +211,7 @@ class Overlay(QWidget):
         self._guided = False  # el trazo en curso lo guía un instrumento (no se «reconoce» como figura)
 
         self.effects = Effects(self)
+        self.screen_curtain = Curtain(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -673,79 +676,6 @@ class Overlay(QWidget):
         p.setPen(QColor(255, 255, 255))
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
-
-    # ---- teclas pulsadas
-
-    def _paint_curtain(self, p: QPainter) -> None:
-        w, h = float(self.width()), float(self.height())
-        side, e = self.curtain_side, self.curtain_edge()
-        p.fillRect(self.curtain_rect(), CURTAIN_COLOR)
-        edge = {"top": QRectF(0, e, w, 3), "bottom": QRectF(0, e - 3, w, 3),
-                "left": QRectF(e, 0, 3, h), "right": QRectF(e - 3, 0, 3, h)}[side]
-        p.fillRect(edge, QColor(80, 140, 230))
-        covered = {"top": h - e, "bottom": e, "left": w - e, "right": e}[side]
-        if covered > (40 if side in ("top", "bottom") else 160):
-            pill = {"top": QRectF(w / 2 - 70, e + 8, 140, 24), "bottom": QRectF(w / 2 - 70, e - 32, 140, 24),
-                    "left": QRectF(e + 8, h / 2 - 12, 140, 24), "right": QRectF(e - 148, h / 2 - 12, 140, 24)}[side]
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(70, 74, 84))
-            p.drawRoundedRect(pill, 12, 12)
-            p.setPen(QColor(220, 223, 228))
-            f = QFont(self.font())
-            f.setPointSizeF(9.5)
-            p.setFont(f)
-            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, CURTAIN_HINTS[side])
-
-    # ------------------------------------------------------------------ cortina
-
-    @property
-    def _curtain_vertical(self) -> bool:
-        return self.curtain_side in ("top", "bottom")
-
-    def _curtain_extent(self) -> float:
-        return float(self.height() if self._curtain_vertical else self.width())
-
-    def _curtain_axis(self, pos: QPointF) -> float:
-        return pos.y() if self._curtain_vertical else pos.x()
-
-    def curtain_edge(self) -> float:
-        """Coordenada (y o x) del borde de la cortina."""
-        ext = self._curtain_extent()
-        r = max(0.0, min(ext, self.curtain or 0.0))
-        return r if self.curtain_side in ("top", "left") else ext - r
-
-    def curtain_rect(self) -> QRectF:
-        """Parte de la pantalla que la cortina todavía tapa."""
-        w, h, e = float(self.width()), float(self.height()), self.curtain_edge()
-        return {"top": QRectF(0, e, w, h - e), "bottom": QRectF(0, 0, w, e),
-                "left": QRectF(e, 0, w - e, h), "right": QRectF(0, 0, e, h)}[self.curtain_side]
-
-    def set_curtain(self, revealed: float | None, side: str | None = None) -> None:
-        """Cortina descubierta ``revealed`` píxeles desde su lado (None la quita)."""
-        if side is not None:
-            self.curtain_side = side
-        self.curtain = None if revealed is None else max(0.0, min(self._curtain_extent(), float(revealed)))
-        if revealed is None:
-            self._curtain_drag = None  # (quitada a mitad de arrastre: no debe reaparecer)
-        self.update()
-
-    def move_curtain_edge(self, coord: float) -> None:
-        """Coloca el borde de la cortina en la coordenada ``coord`` (y o x, según el lado)."""
-        ext = self._curtain_extent()
-        self.set_curtain(coord if self.curtain_side in ("top", "left") else ext - coord)
-
-    def _curtain_hit(self, pos: QPointF) -> bool:
-        if self.curtain is None:
-            return False
-        g = CURTAIN_GRAB * self.ctrl.touch_scale
-        grow = {"top": (0, -g, 0, 0), "bottom": (0, 0, 0, g), "left": (-g, 0, 0, 0), "right": (0, 0, g, 0)}
-        return self.curtain_rect().adjusted(*grow[self.curtain_side]).contains(pos)
-
-    def _curtain_press(self, view: QPointF) -> None:
-        self._curtain_drag = self.curtain_edge() - self._curtain_axis(view)
-
-    def _curtain_move(self, view: QPointF) -> None:
-        self.move_curtain_edge(self._curtain_axis(view) + self._curtain_drag)
 
     # ------------------------------------------------------------------ instrumentos de geometría
 
