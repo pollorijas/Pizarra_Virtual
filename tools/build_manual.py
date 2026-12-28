@@ -370,7 +370,7 @@ def _v14_images(ctrl, ov, app):
 
 def _v15_images(ctrl, ov, app) -> dict[str, QImage]:
     """Notas adhesivas, tapar zona, cortina desde un lado, teclas en pantalla, recorte y modo táctil."""
-    from pizarra_virtual import overlay as overlay_mod
+    from pizarra_virtual import overlay_part
 
     out: dict[str, QImage] = {}
     ctrl.clear_all()
@@ -425,7 +425,7 @@ def _v15_images(ctrl, ov, app) -> dict[str, QImage]:
     ctrl.clear_all()
     ctrl.set_background("transparent")
     ctrl.set_pattern("none")
-    now = overlay_mod.now_ms()
+    now = overlay_part.now_ms()
     ov.show_key("Ctrl + C", now)
     ov.show_key("Ctrl + V", now)
     ov.show_key("Ctrl + V", now)

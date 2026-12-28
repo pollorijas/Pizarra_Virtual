@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QInputDialog
 
 from . import instruments, keyview, winutil
 from .controller_part import ControllerPart
-from .overlay import now_ms
+from .overlay_part import now_ms
 from .timer import TimerWindow
 from .tools import CURTAIN_SIDES, Tool
 

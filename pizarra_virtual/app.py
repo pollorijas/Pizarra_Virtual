@@ -17,7 +17,6 @@ from .controller_captures import Captures
 from .controller_document import Document
 from .controller_help import Help
 from .controller_modes import Modes
-from .controller_part import forward
 from .controller_presentation import Presentation
 from .controller_selection import Selection
 from .controller_sessions import Sessions
@@ -25,8 +24,10 @@ from .controller_settings import SettingsStore
 from .controller_toolbar import ToolbarHost
 from .controller_tools import ToolState
 from .controller_tray import TrayIcon
+from .cursors import make_stamp_cursor, make_tool_cursor
+from .forward import forward
 from .hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, GlobalHotkeys
-from .overlay import Overlay, make_stamp_cursor, make_tool_cursor
+from .overlay import Overlay
 from .toolbar import Toolbar
 from .tools import (
     Tool,

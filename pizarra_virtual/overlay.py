@@ -26,13 +26,12 @@ from __future__ import annotations
 import dataclasses
 import math
 import random
-import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
-    QColor, QCursor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPainterPath, QPen,
-    QPixmap, QPointingDevice, QPolygonF, QRadialGradient,
+    QColor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPainterPath, QPen,
+    QPointingDevice, QPolygonF, QRadialGradient,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -41,13 +40,12 @@ from .items import (
     ClearItem, CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, TransformItem,
     transformed,
 )
+from .overlay_part import TRANSPARENT, new_image, now_ms
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
 
-_FMT = QImage.Format.Format_ARGB32_Premultiplied
-_TRANSPARENT = Qt.GlobalColor.transparent
 _MIN_POINT_DISTANCE = 0.75
 
 _TOUCH_EVENTS = (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd, QEvent.Type.TouchCancel)
@@ -102,20 +100,9 @@ LASER_FADE_MS = 700               # ...y luego se desvanece en este tiempo
 CARET_BLINK_MS = 530
 
 
-def now_ms() -> float:
-    return time.monotonic() * 1000.0
-
-
 def _same_item(a, b) -> bool:
     """¿Es el mismo elemento ya dibujado? (resolver el historial crea copias de lo editado)"""
     return a is b or (type(a) is type(b) and a == b and getattr(a, "mask", None) == getattr(b, "mask", None))
-
-
-def _new_image(size: QSize, dpr: float) -> QImage:
-    img = QImage(size, _FMT)
-    img.setDevicePixelRatio(dpr)
-    img.fill(_TRANSPARENT)
-    return img
 
 
 class LaserTrail:
@@ -154,6 +141,8 @@ class LaserTrail:
 
 
 class Overlay(QWidget):
+    # ---- fin de los reenvíos
+
     def __init__(self, ctrl: "Controller", screen, key: str):
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -264,6 +253,8 @@ class Overlay(QWidget):
         self._guide = None
         self._guided = False  # el trazo en curso lo guía un instrumento (no se «reconoce» como figura)
 
+        # ---- fin de las partes
+
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
         if self.windowHandle() is not None:
             self.windowHandle().setScreen(screen)
@@ -288,9 +279,9 @@ class Overlay(QWidget):
             if self._sel_img is not None:  # una selección a medio mover vuelve a su sitio
                 self._cancel_sel_drag(rebuild=False)
             self._dpr = dpr
-            self.canvas = _new_image(need, dpr)
+            self.canvas = new_image(need, dpr)
             self._checkpoint = None
-            self.layer = _new_image(need, dpr)
+            self.layer = new_image(need, dpr)
             self._layer_rect = QRectF()
             self._pattern_key = None
             self._clamp_zoom()
@@ -537,7 +528,7 @@ class Overlay(QWidget):
         Sin zoom no hay nada que componer aquí (la pantalla se captura aparte): imagen nula."""
         if not self.zoom_active:
             return QImage()
-        img = _new_image(self.canvas.size(), self._dpr or 1.0)
+        img = new_image(self.canvas.size(), self._dpr or 1.0)
         p = QPainter(img)
         self._paint_zoomed(p, QRectF(0, 0, self.width(), self.height()), with_drawing, hint=False)
         p.end()
@@ -566,7 +557,7 @@ class Overlay(QWidget):
             p.end()
             start = len(cp[0])
         else:
-            self.canvas.fill(_TRANSPARENT)
+            self.canvas.fill(TRANSPARENT)
             cp = self._checkpoint = None
         mark = len(items) - CHECKPOINT_BEHIND
         if mark < CHECKPOINT_MIN or (cp is not None and mark - start < CHECKPOINT_BEHIND):
@@ -601,7 +592,7 @@ class Overlay(QWidget):
             return
         p = QPainter(self.layer)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-        p.fillRect(self._layer_rect.adjusted(-2, -2, 2, 2), _TRANSPARENT)
+        p.fillRect(self._layer_rect.adjusted(-2, -2, 2, 2), TRANSPARENT)
         p.end()
         self._layer_rect = QRectF()
 
@@ -621,7 +612,7 @@ class Overlay(QWidget):
             return None
         key = (pattern, bg, self.canvas.size().toTuple(), self._dpr)
         if key != self._pattern_key:
-            img = _new_image(self.canvas.size(), self._dpr)
+            img = new_image(self.canvas.size(), self._dpr)
             p = QPainter(img)
             render.draw_pattern(p, self.width(), self.height(), pattern, bg)
             p.end()
@@ -1523,7 +1514,7 @@ class Overlay(QWidget):
         # Lo seleccionado se oculta del lienzo y se dibuja aparte mientras se arrastra
         self._sel_img = QImage(self.canvas.size(), QImage.Format.Format_ARGB32_Premultiplied)
         self._sel_img.setDevicePixelRatio(self.canvas.devicePixelRatio())
-        self._sel_img.fill(_TRANSPARENT)
+        self._sel_img.fill(TRANSPARENT)
         self.rebuild()
         self._render_sel_preview()
 
@@ -1534,7 +1525,7 @@ class Overlay(QWidget):
     def _render_sel_preview(self) -> None:
         if self._sel_img is None:
             return
-        self._sel_img.fill(_TRANSPARENT)
+        self._sel_img.fill(TRANSPARENT)
         dx, dy, s, ox, oy = self._sel_transform()
         for item in self._sel_items:
             render.apply_item_to_canvas(self._sel_img, self.layer, transformed(item, dx, dy, s, ox, oy))
@@ -2164,9 +2155,6 @@ class Overlay(QWidget):
         e.accept()
 
 
-# ---------------------------------------------------------------------- cursores
-
-
 def _in_lasso(item, poly: QPolygonF) -> bool:
     """¿Queda el elemento dentro del lazo? (trazos: la mayoría de sus puntos; el resto: su centro)."""
     fill = Qt.FillRule.OddEvenFill
@@ -2174,67 +2162,3 @@ def _in_lasso(item, poly: QPolygonF) -> bool:
         inside = sum(poly.containsPoint(QPointF(x, y), fill) for x, y, _w in item.points)
         return inside >= len(item.points) * 0.6
     return poly.containsPoint(render.item_rect(item).center(), fill)
-
-
-def make_stamp_cursor(stamp, view_size: float, dpr: float) -> QCursor:
-    """Cursor con la vista previa del sello (semitransparente), centrado en el punto del clic."""
-    d = max(12.0, min(float(view_size), 200.0))
-    side = int(math.ceil(d * 1.3)) | 1
-    pm = QPixmap(max(1, int(math.ceil(side * dpr))), max(1, int(math.ceil(side * dpr))))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(_TRANSPARENT)
-    p = QPainter(pm)
-    p.setOpacity(0.6)
-    render.draw_stamp(p, dataclasses.replace(stamp, size=d, x=side / 2, y=side / 2))
-    p.end()
-    return QCursor(pm, side // 2, side // 2)
-
-
-def make_tool_cursor(tool: Tool, size: float, dpr: float) -> QCursor:
-    """Cursor que muestra el tamaño real del pincel / goma (``size`` ya en píxeles de la vista).
-
-    Hasta 180 px: un trazo o una goma más grandes se muestran con un círculo de 180 px (los
-    cursores muy grandes no se dibujan bien en todos los sistemas).
-    """
-    if tool in SHAPE_TOOLS or tool in (Tool.STAMP, Tool.COVER):
-        return QCursor(Qt.CursorShape.CrossCursor)
-    if tool == Tool.SELECT:
-        return QCursor(Qt.CursorShape.ArrowCursor)
-    if tool in (Tool.TEXT, Tool.NOTE):
-        return QCursor(Qt.CursorShape.IBeamCursor)
-    if tool == Tool.LASER:
-        return QCursor(Qt.CursorShape.BlankCursor)  # el punto láser lo dibuja la pizarra
-    d = max(4.0, min(float(size), 180.0))
-    side = int(math.ceil(d + 6))
-    if tool in (Tool.PEN, Tool.PENCIL):
-        side = max(side, 21)  # cruz de precisión visible aunque el trazo sea fino
-    if side % 2 == 0:
-        side += 1
-    pm = QPixmap(max(1, int(math.ceil(side * dpr))), max(1, int(math.ceil(side * dpr))))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(_TRANSPARENT)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    c = side / 2.0
-    if tool == Tool.HIGHLIGHTER:
-        hw = max(2.0, d * render.HIGHLIGHTER_RATIO)
-        rect = QRectF(c - hw / 2, c - d / 2, hw, d)
-    else:
-        rect = QRectF(c - d / 2, c - d / 2, d, d)
-    for color, width in ((QColor(255, 255, 255, 230), 3.0), (QColor(0, 0, 0, 230), 1.2)):
-        p.setPen(QPen(color, width))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        if tool == Tool.HIGHLIGHTER:
-            p.drawRect(rect)
-        else:
-            p.drawEllipse(rect)
-        if tool in (Tool.PEN, Tool.PENCIL):
-            gap = d / 2 + 2
-            for sx, sy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                p.drawLine(QPointF(c + sx * gap, c + sy * gap), QPointF(c + sx * (c - 1), c + sy * (c - 1)))
-    # punto central para precisión
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 200))
-    p.drawEllipse(QPointF(c, c), 1.0, 1.0)
-    p.end()
-    return QCursor(pm, int(c), int(c))
