@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
-    QColor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPainterPath, QPen,
+    QColor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPen,
     QPointingDevice, QPolygonF,
 )
 from PySide6.QtWidgets import QWidget
@@ -41,6 +41,7 @@ from .items import (
     ClearItem, CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, TransformItem,
     transformed,
 )
+from .overlay_crop import Cropper
 from .overlay_curtain import Curtain
 from .overlay_effects import Effects
 from .overlay_part import TRANSPARENT, new_image, now_ms
@@ -74,7 +75,6 @@ _PEN_SMOOTHING_MOUSE = 0.45
 _PEN_SMOOTHING_TABLET = 0.65
 
 COVER_MIN = 8                     # lado mínimo (px) de una zona tapada; menos es un clic
-CROP_DIM = QColor(0, 0, 0, 120)
 WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
 CARET_BLINK_MS = 530
 
@@ -108,6 +108,15 @@ class Overlay(QWidget):
     _curtain_hit = forward("screen_curtain")
     _curtain_press = forward("screen_curtain")
     _curtain_move = forward("screen_curtain")
+    crop_active = forward("cropper")
+    start_crop = forward("cropper")
+    end_crop = forward("cropper")
+    crop_image = forward("cropper")
+    _crop_from = forward("cropper")
+    _crop_press = forward("cropper")
+    _crop_move = forward("cropper")
+    _crop_release = forward("cropper")
+    _paint_crop = forward("cropper")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -198,11 +207,6 @@ class Overlay(QWidget):
         self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
         self._cover: CoverItem | None = None  # vista previa mientras se arrastra
 
-        # Recortar zona: pantalla congelada y rectángulo elegido
-        self._crop_img: QImage | None = None
-        self._crop_from: QPointF | None = None
-        self._crop_rect = QRectF()
-
         # Instrumentos de geometría visibles en esta pantalla (tipo -> instrumento), el que se
         # está arrastrando y la guía del trazo en curso (regla o transportador)
         self.instruments: dict[str, instruments.Instrument] = {}
@@ -212,6 +216,7 @@ class Overlay(QWidget):
 
         self.effects = Effects(self)
         self.screen_curtain = Curtain(self)
+        self.cropper = Cropper(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -375,97 +380,6 @@ class Overlay(QWidget):
         self.update()
 
     # ------------------------------------------------------------------ recortar zona
-
-    @property
-    def crop_active(self) -> bool:
-        return self._crop_img is not None
-
-    def start_crop(self, screenshot: QImage) -> None:
-        """Muestra ``screenshot`` (la pantalla congelada) para elegir la zona que se recorta."""
-        self.finish_current()
-        self.reset_input()
-        self._crop_img = screenshot
-        self._crop_from = None
-        self._crop_rect = QRectF()
-        self.setCursor(Qt.CursorShape.CrossCursor)
-        self.update()
-
-    def end_crop(self) -> None:
-        if not self.crop_active:
-            return
-        self._crop_img = None
-        self._crop_from = None
-        self._crop_rect = QRectF()
-        self.ctrl.refresh_cursor(self)
-        self.update()
-
-    def crop_image(self, rect: QRectF) -> QImage:
-        """La parte de la pantalla congelada que ocupa ``rect`` (coordenadas de la ventana)."""
-        img = self._crop_img
-        if img is None or rect.isEmpty():
-            return QImage()
-        sx, sy = img.width() / max(1, self.width()), img.height() / max(1, self.height())
-        src = QRectF(rect.x() * sx, rect.y() * sy, rect.width() * sx, rect.height() * sy).toAlignedRect()
-        out = img.copy(src.intersected(img.rect()))
-        out.setDevicePixelRatio(1.0)
-        return out
-
-    def _crop_press(self, view: QPointF) -> None:
-        self._crop_from = QPointF(view)
-        self._crop_rect = QRectF()
-        self.update()
-
-    def _crop_move(self, view: QPointF) -> None:
-        if self._crop_from is None:
-            return
-        bounds = QRectF(0, 0, self.width(), self.height())
-        self._crop_rect = QRectF(self._crop_from, view).normalized().intersected(bounds)
-        self.update()
-
-    def _crop_release(self, view: QPointF) -> None:
-        if self._crop_from is None:
-            return
-        self._crop_move(view)
-        self._crop_from = None
-        r = self._crop_rect
-        if r.width() >= 4 and r.height() >= 4:
-            self.ctrl.crop_finished(self, QRectF(r))
-        else:  # un clic sin arrastrar: se sigue esperando el rectángulo
-            self._crop_rect = QRectF()
-            self.update()
-
-    def _paint_crop(self, p: QPainter) -> None:
-        full = QRectF(0, 0, self.width(), self.height())
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawImage(full, self._crop_img, QRectF(self._crop_img.rect()))
-        r = self._crop_rect
-        dim = QPainterPath()
-        dim.addRect(full)
-        if not r.isEmpty():
-            hole = QPainterPath()
-            hole.addRect(r)
-            dim = dim.subtracted(hole)
-        p.fillPath(dim, CROP_DIM)
-        if not r.isEmpty():
-            p.setPen(QPen(QColor(255, 255, 255), 1.0))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(r)
-            pen = QPen(QColor(30, 136, 229), 1.0, Qt.PenStyle.DashLine)
-            p.setPen(pen)
-            p.drawRect(r)
-            label = f"{round(r.width())} × {round(r.height())}"
-            f = QFont(self.font())
-            f.setPointSizeF(9.5)
-            p.setFont(f)
-            tw = p.fontMetrics().horizontalAdvance(label) + 14
-            box = QRectF(r.left(), r.top() - 24 if r.top() >= 26 else r.bottom() + 4, tw, 20)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(20, 22, 26, 215))
-            p.drawRoundedRect(box, 5, 5)
-            p.setPen(QColor(255, 255, 255))
-            p.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
-        self._paint_banner(p, "Arrastra para elegir la zona que quieres recortar   ·   "
-                              "Esc o clic derecho: cancelar")
 
     def to_canvas(self, pos: QPointF) -> QPointF:
         """Coordenadas de la ventana → coordenadas reales de la pantalla (lienzo)."""
