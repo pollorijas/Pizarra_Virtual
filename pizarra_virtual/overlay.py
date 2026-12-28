@@ -28,7 +28,7 @@ import math
 import random
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPen,
     QPointingDevice, QPolygonF,
@@ -45,6 +45,7 @@ from .overlay_crop import Cropper
 from .overlay_curtain import Curtain
 from .overlay_effects import Effects
 from .overlay_part import TRANSPARENT, new_image, now_ms
+from .overlay_zoom import Zoom
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -64,11 +65,7 @@ COMPASS_PRESSURE = 1.0  # el compás dibuja con presión constante (trazo del gr
 CHECKPOINT_BEHIND = 24  # el punto de control del lienzo queda unos elementos antes del final...
 CHECKPOINT_MIN = 40     # ...y solo se usa con historiales largos
 
-ZOOM_DEFAULT = 2.0
-ZOOM_MIN = 1.0
-ZOOM_MAX = 10.0
 ZOOM_STEP = 1.25
-_ZOOM_HINT_MS = 2500
 
 # Estabilizador de la pluma: fracción del movimiento que se aplica en cada evento.
 _PEN_SMOOTHING_MOUSE = 0.45
@@ -117,6 +114,24 @@ class Overlay(QWidget):
     _crop_move = forward("cropper")
     _crop_release = forward("cropper")
     _paint_crop = forward("cropper")
+    zoom_active = forward("zoom_view")
+    zoom_factor = forward("zoom_view")
+    start_zoom = forward("zoom_view")
+    end_zoom = forward("zoom_view")
+    set_zoom = forward("zoom_view")
+    to_canvas = forward("zoom_view")
+    render_view = forward("zoom_view")
+    _zoom = forward("zoom_view")
+    _zoom_tl = forward("zoom_view")
+    _pan_from = forward("zoom_view")
+    _zoom_hint = forward("zoom_view")
+    _clamp_zoom = forward("zoom_view")
+    _view_rect = forward("zoom_view")
+    _paint_zoomed = forward("zoom_view")
+    _paint_zoom_hint = forward("zoom_view")
+    _pan_to = forward("zoom_view")
+    _end_pan = forward("zoom_view")
+    _touch_pinch = forward("zoom_view")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -192,16 +207,6 @@ class Overlay(QWidget):
         self._caret_timer.setInterval(CARET_BLINK_MS)
         self._caret_timer.timeout.connect(self._blink_caret)
 
-        # Zoom
-        self._zoom_img: QImage | None = None
-        self._zoom = 1.0
-        self._zoom_tl = QPointF(0, 0)
-        self._pan_from: tuple[QPointF, QPointF] | None = None
-        self._zoom_hint = False
-        self._hint_timer = QTimer(self)
-        self._hint_timer.setSingleShot(True)
-        self._hint_timer.timeout.connect(self._hide_zoom_hint)
-
         # Zona tapada en curso (herramienta «Tapar zona»)
         self._cover_from: QPointF | None = None
         self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
@@ -217,6 +222,7 @@ class Overlay(QWidget):
         self.effects = Effects(self)
         self.screen_curtain = Curtain(self)
         self.cropper = Cropper(self)
+        self.zoom_view = Zoom(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -319,94 +325,6 @@ class Overlay(QWidget):
             self.reset_input()
         self.ctrl.refresh_cursor(self)
         self.update()
-
-    # ------------------------------------------------------------------ zoom
-
-    @property
-    def zoom_active(self) -> bool:
-        return self._zoom_img is not None
-
-    @property
-    def zoom_factor(self) -> float:
-        return self._zoom if self.zoom_active else 1.0
-
-    def start_zoom(self, screenshot: QImage, anchor: QPointF, factor: float = ZOOM_DEFAULT) -> None:
-        """Muestra ``screenshot`` (la pantalla sin la pizarra) ampliada alrededor de ``anchor``."""
-        self.finish_current()
-        self._zoom_img = screenshot
-        self._zoom = 1.0
-        self._zoom_tl = QPointF(0, 0)
-        self.set_zoom(factor, anchor)
-
-    def end_zoom(self) -> None:
-        if not self.zoom_active:
-            return
-        self.finish_current()
-        self._zoom_img = None
-        self._zoom = 1.0
-        self._zoom_tl = QPointF(0, 0)
-        self._pan_from = None
-        self._zoom_hint = False
-        self._hint_timer.stop()
-        self.ctrl.refresh_cursor(self)
-        self.update()
-
-    def set_zoom(self, factor: float, anchor: QPointF) -> None:
-        """Cambia el aumento manteniendo fijo el punto de la pantalla que hay bajo ``anchor``."""
-        if not self.zoom_active:
-            return
-        target = self.to_canvas(anchor)
-        self._zoom = max(ZOOM_MIN, min(ZOOM_MAX, factor))
-        self._zoom_tl = QPointF(target.x() - anchor.x() / self._zoom, target.y() - anchor.y() / self._zoom)
-        self._clamp_zoom()
-        self._show_zoom_hint()
-        self.ctrl.refresh_cursor(self)
-        self.ctrl.zoom_changed(self)
-        self.update()
-
-    def _clamp_zoom(self) -> None:
-        if not self.zoom_active:
-            return
-        max_x = max(0.0, self.width() - self.width() / self._zoom)
-        max_y = max(0.0, self.height() - self.height() / self._zoom)
-        self._zoom_tl = QPointF(min(max(self._zoom_tl.x(), 0.0), max_x), min(max(self._zoom_tl.y(), 0.0), max_y))
-
-    def _show_zoom_hint(self) -> None:
-        self._zoom_hint = True
-        self._hint_timer.start(_ZOOM_HINT_MS)
-
-    def _hide_zoom_hint(self) -> None:
-        self._zoom_hint = False
-        self.update()
-
-    # ------------------------------------------------------------------ recortar zona
-
-    def to_canvas(self, pos: QPointF) -> QPointF:
-        """Coordenadas de la ventana → coordenadas reales de la pantalla (lienzo)."""
-        if not self.zoom_active:
-            return QPointF(pos)
-        return QPointF(self._zoom_tl.x() + pos.x() / self._zoom, self._zoom_tl.y() + pos.y() / self._zoom)
-
-    def _view_rect(self, rect: QRectF) -> QRect:
-        """Rectángulo del lienzo → rectángulo de la ventana (para repintar solo lo necesario)."""
-        if not self.zoom_active:
-            return rect.toAlignedRect()
-        z = self._zoom
-        r = QRectF((rect.x() - self._zoom_tl.x()) * z, (rect.y() - self._zoom_tl.y()) * z,
-                   rect.width() * z, rect.height() * z)
-        return r.toAlignedRect().adjusted(-2, -2, 2, 2)
-
-    def render_view(self, with_drawing: bool = True) -> QImage:
-        """Imagen (píxeles físicos, dpr 1) de lo que se ve en modo zoom; se usa para las capturas.
-        Sin zoom no hay nada que componer aquí (la pantalla se captura aparte): imagen nula."""
-        if not self.zoom_active:
-            return QImage()
-        img = new_image(self.canvas.size(), self._dpr or 1.0)
-        p = QPainter(img)
-        self._paint_zoomed(p, QRectF(0, 0, self.width(), self.height()), with_drawing, hint=False)
-        p.end()
-        img.setDevicePixelRatio(1.0)
-        return img
 
     # ------------------------------------------------------------------ historial
 
@@ -545,34 +463,6 @@ class Overlay(QWidget):
         if self.zoom_active and self._zoom_hint:
             self._paint_zoom_hint(p)
         p.end()
-
-    def _paint_zoomed(self, p: QPainter, rect: QRectF, with_drawing: bool, hint: bool) -> None:
-        w, h = float(self.width()), float(self.height())
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(rect, QColor(0, 0, 0))
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.save()
-        p.scale(self._zoom, self._zoom)
-        p.translate(-self._zoom_tl.x(), -self._zoom_tl.y())
-        img = self._zoom_img
-        p.drawImage(QRectF(0, 0, w, h), img, QRectF(0, 0, img.width(), img.height()))
-        bg = self.ctrl.background_color(interactive=False)
-        if bg.alpha() > 0:
-            p.fillRect(QRectF(0, 0, w, h), bg)
-        pattern = self.pattern_image()
-        if pattern is not None:
-            p.drawImage(QPointF(0, 0), pattern)
-        if with_drawing:
-            self._draw_drawing(p)
-        p.restore()
-        if hint:
-            self._paint_zoom_hint(p)
-
-    def _paint_zoom_hint(self, p: QPainter) -> None:
-        text = (f"Zoom {self._zoom:.1f}×   ·   rueda: acercar/alejar   ·   "
-                "clic derecho y arrastrar: mover   ·   Esc: salir")
-        self._paint_banner(p, text)
 
     def _paint_banner(self, p: QPainter, text: str, y_from_bottom: float = 28) -> None:
         f = QFont(self.font())
@@ -1423,18 +1313,6 @@ class Overlay(QWidget):
             self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
-    def _pan_to(self, view: QPointF) -> None:
-        start, tl = self._pan_from
-        delta = view - start
-        self._zoom_tl = QPointF(tl.x() - delta.x() / self._zoom, tl.y() - delta.y() / self._zoom)
-        self._clamp_zoom()
-        self.update()
-
-    def _end_pan(self) -> None:
-        if self._pan_from is not None:
-            self._pan_from = None
-            self.ctrl.refresh_cursor(self)
-
     def mouseMoveEvent(self, e):  # noqa: N802
         if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
             return
@@ -1689,25 +1567,6 @@ class Overlay(QWidget):
     def _palm_size(self, size: float) -> float:
         """Goma de la palma: del tamaño del contacto (sin cambiar el tamaño elegido para la goma)."""
         return min(250.0, max(size, float(self.ctrl.size_for(Tool.ERASER))))
-
-    def _touch_pinch(self, g: dict, down) -> None:
-        """Con el zoom activo, dos dedos acercan/alejan (pellizcar) y desplazan la vista."""
-        a, b = QPointF(down[0].position()), QPointF(down[1].position())
-        center = QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2)
-        dist = max(1.0, math.hypot(a.x() - b.x(), a.y() - b.y()))
-        if g["zoom0"] is None:
-            g["zoom0"] = (self._zoom, dist, self.to_canvas(center))
-            return
-        z0, d0, anchor = g["zoom0"]
-        self._zoom = max(ZOOM_MIN, min(ZOOM_MAX, z0 * dist / d0))
-        if abs(self._zoom / z0 - 1.0) > 0.02:
-            g["pinched"] = True  # (ya no cuenta como un toque con dos dedos)
-        self._zoom_tl = QPointF(anchor.x() - center.x() / self._zoom, anchor.y() - center.y() / self._zoom)
-        self._clamp_zoom()
-        self._show_zoom_hint()
-        self.ctrl.refresh_cursor(self)  # (el cursor tiene el tamaño del trazo con este aumento)
-        self.ctrl.zoom_changed(self)
-        self.update()
 
     def wheelEvent(self, e):  # noqa: N802
         # (horizontal también: con Alt, Qt entrega la rueda como horizontal)
