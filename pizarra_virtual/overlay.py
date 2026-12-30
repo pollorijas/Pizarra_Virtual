@@ -33,14 +33,12 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from . import render, shape_recognition, winutil
+from . import render, winutil
 from .forward import forward
-from .items import (
-    CoverItem, DeleteItem, NoteItem, ShapeItem, TextEditItem, TextItem,
-)
 from .overlay_canvas import Canvas
 from .overlay_crop import Cropper
 from .overlay_curtain import Curtain
+from .overlay_drawing import CurrentItem
 from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
 from .overlay_part import new_image, now_ms
@@ -48,7 +46,7 @@ from .overlay_selection import Selector
 from .overlay_strokes import StrokeEngine
 from .overlay_text import TextEditor
 from .overlay_zoom import Zoom
-from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
+from .tools import Tool
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
@@ -63,11 +61,6 @@ PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma lle
 TOUCH_MOUSE_ECHO_MS = 400  # el ratón que Windows simula de un toque llega justo después de él
 ZOOM_STEP = 1.25
 
-# Estabilizador de la pluma: fracción del movimiento que se aplica en cada evento.
-_PEN_SMOOTHING_MOUSE = 0.45
-_PEN_SMOOTHING_TABLET = 0.65
-
-COVER_MIN = 8                     # lado mínimo (px) de una zona tapada; menos es un clic
 WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
 class Overlay(QWidget):
     # Lo que vive en las partes (se usa con el mismo nombre)
@@ -178,6 +171,17 @@ class Overlay(QWidget):
     _smooth = forward("stroke_engine")
     _start_stroke = forward("stroke_engine")
     _add_point = forward("stroke_engine")
+    finish_current = forward("current_item")
+    cancel_current = forward("current_item")
+    busy = forward("current_item")
+    drawing_busy = forward("current_item")
+    _shape = forward("current_item")
+    _press_stamp = forward("current_item")
+    _cover = forward("current_item")
+    _guided = forward("current_item")
+    _begin = forward("current_item")
+    _move = forward("current_item")
+    _release = forward("current_item")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -202,7 +206,6 @@ class Overlay(QWidget):
         # Pantallas táctiles: un dedo dibuja; dos dedos a la vez deshacen (o mueven el zoom).
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
 
-        self._shape: ShapeItem | None = None
         self._wheel_acc = 0  # rueda acumulada (alta resolución) hasta una muesca
         self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
         self._tablet_active = False
@@ -210,16 +213,7 @@ class Overlay(QWidget):
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
         self._touch: dict | None = None
         self._touch_blocked = False  # la pluma interrumpió el gesto: se ignora hasta levantar los dedos
-        self._press_stamp = None  # (sello puesto al pulsar, rehacer de antes): un gesto lo retira
         self._last_touch_ms = -1e9
-        # Zona tapada en curso (herramienta «Tapar zona»)
-        self._cover_from: QPointF | None = None
-        self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
-        self._cover: CoverItem | None = None  # vista previa mientras se arrastra
-
-        self._guide = None
-        self._guided = False  # el trazo en curso lo guía un instrumento (no se «reconoce» como figura)
-
         self.effects = Effects(self)
         self.screen_curtain = Curtain(self)
         self.cropper = Cropper(self)
@@ -229,6 +223,7 @@ class Overlay(QWidget):
         self.surface = Canvas(self)
         self.text_editor = TextEditor(self)
         self.stroke_engine = StrokeEngine(self)
+        self.current_item = CurrentItem(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -403,265 +398,6 @@ class Overlay(QWidget):
         p.setPen(QColor(255, 255, 255))
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
-
-    # ------------------------------------------------------------------ dibujo
-
-    def _begin(self, pos: QPointF, pressure: float | None, t: int, eraser: bool = False,
-               eraser_size: float | None = None) -> None:
-        """Empieza un trazo, figura, texto… ``eraser_size`` (palma) fija el tamaño de esa goma."""
-        if not self.ctrl.drawing:
-            return
-        if not eraser and self.ctrl.tool == Tool.SELECT:
-            self.finish_current()
-            self._sel_press(pos)
-            return
-        if not eraser and self.ctrl.tool in (Tool.TEXT, Tool.NOTE) and self._text is not None \
-                and render.text_hit_rect(self._text).contains(pos):
-            # Clic dentro del texto que se está escribiendo: mueve el cursor (o arrastra el texto).
-            self._caret = render.text_index_at(self._text, pos)
-            self._text_drag = (QPointF(pos), self._text.x, self._text.y)
-            self._caret_on = True
-            self.update(self._view_rect(render.item_rect(self._text)))
-            return
-        self.finish_current()
-        c = self.ctrl
-        tool = Tool.ERASER if eraser else c.tool
-        size = float(eraser_size if eraser and eraser_size is not None else c.size_for(tool))
-        opacity = c.opacity_for(tool) / 100.0
-        rgba = c.color.getRgb()
-        if tool == Tool.STAMP:
-            item = c.make_stamp(pos.x(), pos.y())
-            self.apply_item(item, update=False)
-            self._press_stamp = (item, list(c.redo_stack))
-            c.push(self.key, item)
-            self.update(self._view_rect(render.item_rect(item)))
-            if item.kind == "number":
-                c.refresh_cursor(self)  # el cursor pasa a mostrar el número siguiente
-            return
-        if tool == Tool.COVER:
-            hit = self.cover_at(pos)
-            self._cover_from = QPointF(pos)
-            self._cover_hit = hit.uid if hit is not None else None
-            self._cover = None
-            return
-        if tool in SHAPE_TOOLS:
-            self._shape = ShapeItem(tool, rgba, size, opacity, pos.x(), pos.y(), pos.x(), pos.y(),
-                                    filled=c.fill_shapes)
-            return
-        if tool in (Tool.TEXT, Tool.NOTE):
-            hit = self.text_at(pos)
-            if hit is not None:
-                self._open_text(hit, pos)
-                return
-            if tool == Tool.NOTE:  # la esquina superior izquierda de la nota queda donde se hizo clic
-                pad = max(8.0, size * 0.5)
-                self._text = NoteItem(NOTE_TEXT_RGBA, size, 1.0, pos.x() + pad, pos.y() + pad, "", c.text_bold,
-                                      color=c.note_rgba)
-            else:
-                fm_height = size * 1.33
-                self._text = TextItem(rgba, size, opacity, pos.x(), pos.y() - fm_height / 2, "", c.text_bold)
-            self._caret = 0
-            self._edit_uid = self._edit_orig = None
-            self._text_drag = None
-            self._caret_on = True
-            self._caret_timer.start()
-            self._render_text_preview()
-            c.begin_text_edit(self)
-            return
-        if tool in GUIDED_TOOLS:  # junto al borde de la regla o del transportador: el trazo lo sigue
-            self._guide = self.guide_at(pos, size)
-            if self._guide is not None:
-                self._guided = True
-                pos = self._guide(pos)
-        self._start_stroke(tool, rgba, size, opacity, pos, pressure, t)
-
-    def _move(self, pos: QPointF, pressure: float | None, t: int, modifiers) -> None:
-        if self._sel_mode is not None:
-            self._sel_drag(pos, modifiers)
-            return
-        if self._cover_from is not None:
-            rect = QRectF(self._cover_from, pos).normalized()
-            old = QRectF(self._layer_rect)
-            self._clear_layer()
-            if rect.width() >= COVER_MIN and rect.height() >= COVER_MIN:
-                self._cover = CoverItem(rect.x(), rect.y(), rect.width(), rect.height())
-                p = self._painter(self.layer)
-                render.draw_cover(p, self._cover)
-                p.end()
-                self._layer_rect = render.item_rect(self._cover)
-            else:
-                self._cover = None
-            self.update(self._view_rect(old.united(self._layer_rect)))
-            return
-        if self._text is not None and self._text_drag is not None:
-            start, x0, y0 = self._text_drag
-            dx, dy = pos.x() - start.x(), pos.y() - start.y()
-            moved = abs(self._text.x - x0) > 0 or abs(self._text.y - y0) > 0
-            if moved or math.hypot(dx, dy) >= 4:  # umbral: un clic con temblor no mueve el texto
-                self._text.x, self._text.y = x0 + dx, y0 + dy
-                self._render_text_preview()
-            return
-        if self._stroke is not None:
-            if self._stroke.tool == Tool.PEN:
-                # Estabilizador: suaviza el temblor del ratón/lápiz sin perder precisión.
-                k = _PEN_SMOOTHING_TABLET if pressure is not None else _PEN_SMOOTHING_MOUSE
-                self._smooth = QPointF(self._smooth.x() + (pos.x() - self._smooth.x()) * k,
-                                       self._smooth.y() + (pos.y() - self._smooth.y()) * k)
-                pos = self._smooth
-            if self._guide is not None:
-                pos = self._guide(pos)
-            self._add_point(pos, pressure, t)
-        elif self._shape is not None:
-            sh = self._shape
-            old = render.shape_rect(sh)
-            x2, y2 = pos.x(), pos.y()
-            if modifiers & Qt.KeyboardModifier.ShiftModifier:
-                x2, y2 = render.constrain_shape(sh.tool, sh.x1, sh.y1, x2, y2)
-            sh.x2, sh.y2 = x2, y2
-            self._clear_layer()
-            p = self._painter(self.layer)
-            render.draw_shape(p, sh)
-            p.end()
-            new = render.shape_rect(sh)
-            self._layer_rect = new
-            self.update(self._view_rect(old.united(new)))
-
-    def _release(self, pos: QPointF, pressure: float | None, t: int, modifiers) -> None:
-        if self._sel_mode is not None:
-            self._sel_finish(pos, modifiers)
-            return
-        if self._shape is not None or self._cover_from is not None:
-            self._move(pos, pressure, t, modifiers)
-        elif self._stroke is not None and self._stroke.tool == Tool.PEN:
-            # El trazo termina exactamente donde se levantó la pluma.
-            if self._guide is not None:
-                pos = self._guide(pos)
-            last = self._stroke.points[-1]
-            if math.hypot(pos.x() - last[0], pos.y() - last[1]) >= 0.5:
-                self._add_point(pos, pressure, t, force=True)
-        self._text_drag = None
-        if self._text is None:  # el texto sigue en edición tras soltar el clic
-            self.finish_current()
-
-    def finish_current(self) -> None:
-        """Confirma el trazo, figura o texto en curso y lo añade al historial."""
-        self._laser_release()
-        if self._inst is not None:
-            if self._inst.dragging == "draw" and abs(self._inst.sweep) < 0.5 and self._stroke is not None:
-                # Clic en la punta del lápiz sin girarla: no queda un punto suelto en el dibujo
-                self._stroke = self._state = None
-                self._clear_layer()
-            self._inst.release()
-            self._inst = None
-            self.update()
-        guided, self._guided, self._guide = self._guided, False, None
-        if self._stroke is not None:
-            item = self._stroke
-            self._stroke = None
-            if self.ctrl.recognize_shapes and item.tool in RECOGNIZABLE_TOOLS and not guided:
-                shape = shape_recognition.recognize(item)
-                if shape is not None:  # «Formas perfectas»: el trazo se sustituye por la figura
-                    old = QRectF(self._layer_rect)
-                    self._clear_layer()
-                    self.apply_item(shape, update=False)
-                    self.ctrl.push(self.key, shape)
-                    self.update(self._view_rect(old.united(render.item_rect(shape))))
-                    self._state = None
-                    return
-            if item.tool == Tool.PEN:
-                # Afinado final + re-render completo como un único contorno limpio.
-                render.finalize_pen(item)
-                self._clear_layer()
-                p = self._painter(self.layer)
-                render.draw_stroke(p, item)
-                p.end()
-                self._layer_rect = render.stroke_rect(item)
-            if item.tool != Tool.ERASER:
-                self._composite_layer(item.opacity)
-                self._clear_layer()
-            self.ctrl.push(self.key, item)
-            self.update()
-        elif self._shape is not None:
-            sh = self._shape
-            self._shape = None
-            self._clear_layer()
-            if math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1) >= 2 / self.zoom_factor:
-                self.apply_item(sh, update=False)
-                self.ctrl.push(self.key, sh)
-            self.update()
-        elif self._text is not None:
-            item, uid, orig = self._text, self._edit_uid, self._edit_orig
-            self._text = None
-            self._edit_uid = self._edit_orig = None
-            self._text_drag = None
-            self._caret_timer.stop()
-            self._clear_layer()
-            if uid is None:  # texto nuevo
-                if item.text.strip():
-                    self.apply_item(item, update=False)
-                    self.ctrl.push(self.key, item)
-            else:  # texto ya escrito: la edición queda en el historial (se puede deshacer)
-                if item != orig:
-                    self.ctrl.push(self.key, TextEditItem(uid, item))
-                self.rebuild()
-            self.update()
-            self.ctrl.end_text_edit(self)
-        elif self._cover_from is not None:
-            cover, hit = self._cover, self._cover_hit
-            self._cover_from = self._cover = self._cover_hit = None
-            self._clear_layer()
-            if cover is not None:  # se arrastró: zona tapada nueva
-                self.apply_item(cover, update=False)
-                self.ctrl.push(self.key, cover)
-            elif hit is not None:  # clic sobre una zona tapada: se descubre (se puede deshacer)
-                self.ctrl.push(self.key, DeleteItem([hit]))
-                self.rebuild()
-            self.update()
-        self._state = None
-
-    def cover_at(self, pos: QPointF) -> CoverItem | None:
-        """La zona tapada visible (la de más arriba) bajo un punto, o None."""
-        for _idx, item, later in reversed(self.selectable_items()):
-            if isinstance(item, CoverItem) and render.cover_rect(item).contains(pos) \
-                    and render.ink_near(item, later, pos, 2.0):
-                return item
-        return None
-
-    def cancel_current(self) -> None:
-        """Descarta el elemento en curso (la goma ya aplicada se conserva en el historial)."""
-        if self._stroke is not None and self._stroke.tool == Tool.ERASER:
-            self.finish_current()
-            return
-        editing_text = self._text is not None
-        reopened = self._edit_uid is not None
-        if self._inst is not None:
-            self._inst.cancel()  # vuelve a donde estaba (p. ej. al apoyar un segundo dedo o la palma)
-            self._inst = None
-        self._guide, self._guided = None, False
-        self._stroke = None
-        self._shape = None
-        self._text = None
-        self._cover_from = self._cover = self._cover_hit = None
-        self._edit_uid = self._edit_orig = None
-        self._text_drag = None
-        self._caret_timer.stop()
-        self._state = None
-        self._clear_layer()
-        if reopened:
-            self.rebuild()  # vuelve a mostrar el texto tal como estaba
-        self.update()
-        if editing_text:
-            self.ctrl.end_text_edit(self)
-
-    @property
-    def busy(self) -> bool:
-        return self._text is not None or self.drawing_busy
-
-    @property
-    def drawing_busy(self) -> bool:
-        """Se está trazando algo con el ratón, el dedo o la pluma (sin contar un texto abierto)."""
-        return (self._stroke is not None or self._shape is not None or self._cover_from is not None
-                or self._inst is not None)
 
     # ------------------------------------------------------------------ eventos de entrada
 
