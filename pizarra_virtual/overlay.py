@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QEventPoint, QFont, QPainter, QPen,
+    QColor, QFont, QPainter, QPen,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -40,11 +40,12 @@ from .overlay_curtain import Curtain
 from .overlay_drawing import CurrentItem
 from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
-from .overlay_part import new_image, now_ms
+from .overlay_part import new_image
 from .overlay_pointer import Pointer
 from .overlay_selection import Selector
 from .overlay_strokes import StrokeEngine
 from .overlay_text import TextEditor
+from .overlay_touch import Touch
 from .overlay_zoom import Zoom
 from .tools import Tool
 
@@ -52,12 +53,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
 
 _TOUCH_EVENTS = (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd, QEvent.Type.TouchCancel)
-# Gestos táctiles
-TOUCH_MULTI_MS = 250    # un segundo dedo antes de este tiempo convierte el trazo en gesto
-TOUCH_SLOP = 24         # px: más movimiento ya no es un «toque»
-TOUCH_TAP_MS = 500      # duración máxima de un toque con dos o tres dedos
-PALM_SIZE = 70          # px: un contacto más ancho es la palma (o el canto de la mano) → goma
-PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma llegue tarde
+
+
 class Overlay(QWidget):
     # Lo que vive en las partes (se usa con el mismo nombre)
     show_key = forward("effects")
@@ -183,6 +180,12 @@ class Overlay(QWidget):
     _pointer_press = forward("pointer")
     _pointer_move = forward("pointer")
     _pointer_release = forward("pointer")
+    _touch_active = forward("touch")
+    _touch = forward("touch")
+    _touch_blocked = forward("touch")
+    _last_touch_ms = forward("touch")
+    _abort_for_gesture = forward("touch")
+    _touch_event = forward("touch")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -207,10 +210,6 @@ class Overlay(QWidget):
         # Pantallas táctiles: un dedo dibuja; dos dedos a la vez deshacen (o mueven el zoom).
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
 
-        self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
-        self._touch: dict | None = None
-        self._touch_blocked = False  # la pluma interrumpió el gesto: se ignora hasta levantar los dedos
-        self._last_touch_ms = -1e9
         self.effects = Effects(self)
         self.screen_curtain = Curtain(self)
         self.cropper = Cropper(self)
@@ -222,6 +221,7 @@ class Overlay(QWidget):
         self.stroke_engine = StrokeEngine(self)
         self.current_item = CurrentItem(self)
         self.pointer = Pointer(self)
+        self.touch = Touch(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -415,131 +415,3 @@ class Overlay(QWidget):
 
     def wheelEvent(self, e):  # noqa: N802
         self.pointer.wheel(e)
-
-    # ------------------------------------------------------------------ pantalla táctil
-
-    def _abort_for_gesture(self) -> None:
-        """Al apoyar un segundo dedo se descarta lo que empezó el primero (era un gesto)."""
-        self._laser = None
-        self._curtain_drag = None
-        self._crop_from = None
-        if self._sel_mode is not None:
-            self._sel_mode = None
-            self._lasso = []
-            self._sel_img = None
-            self.rebuild()
-        stamp, self._press_stamp = self._press_stamp, None
-        hist = self.ctrl.history
-        if stamp is not None and hist and hist[-1][1] is stamp[0]:
-            # El sello se pone al tocar: si era un gesto, se retira (y vuelve lo que había para rehacer)
-            hist.pop()
-            self.ctrl.redo_stack[:] = stamp[1]
-            self.rebuild()
-            self.ctrl.refresh_cursor(self)
-        if self._stroke is not None and self._stroke.tool == Tool.ERASER:
-            self._stroke = None  # la goma ya borró en el lienzo: se reconstruye sin ella
-            self._state = None
-            self.rebuild()
-        elif self._text is not None:
-            self._text_drag = None  # el texto que se está escribiendo se conserva
-        else:
-            self.cancel_current()
-        self.update()
-
-    def _touch_event(self, ev) -> None:
-        self._last_touch_ms = now_ms()
-        t = ev.type()
-        now = ev.timestamp()
-        if t == QEvent.Type.TouchBegin:
-            self._touch_blocked = self._tablet_active
-        if self._touch_blocked or self._tablet_active:
-            # Con la pluma apoyada, la mano o los dedos no dibujan ni borran (la pluma manda)
-            if t in (QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
-                self._touch_blocked = False
-            self._touch = None
-            self._touch_active = False
-            ev.accept()
-            return
-        g = self._touch
-        if t == QEvent.Type.TouchCancel:
-            if g is not None and g["mode"] == "one":
-                self._abort_for_gesture()
-            self._touch = None
-            self._touch_active = False
-            ev.accept()
-            return
-        if t == QEvent.Type.TouchBegin or g is None:
-            g = self._touch = {"mode": "one", "t0": now, "start": {}, "cur": {}, "primary": None,
-                               "fingers": 0, "moved": 0.0, "zoom0": None, "palm": False,
-                               "typing": self._text is not None}
-            self._touch_active = True
-        for pt in ev.points():
-            if pt.state() == QEventPoint.State.Stationary:
-                continue  # no se movió (y algunos dispositivos no repiten su posición)
-            pid, pos = pt.id(), QPointF(pt.position())
-            if pt.state() == QEventPoint.State.Pressed:
-                g["start"][pid] = QPointF(pos)
-            g["cur"][pid] = pos
-            if pid in g["start"]:
-                d = g["start"][pid]
-                g["moved"] = max(g["moved"], math.hypot(pos.x() - d.x(), pos.y() - d.y()))
-        down = [pt for pt in ev.points() if pt.state() != QEventPoint.State.Released]
-        g["fingers"] = max(g["fingers"], len(ev.points()))
-        mods = ev.modifiers()
-
-        if g["mode"] == "one":
-            if g["primary"] is None and len(ev.points()) == 1:
-                pt = ev.points()[0]
-                g["primary"] = pt.id()
-                size = self._contact_size(pt)
-                g["palm"] = palm = size >= PALM_SIZE
-                self._pointer_press(QPointF(pt.position()), now, eraser=palm, eraser_size=self._palm_size(size))
-            elif len(ev.points()) >= 2 and g["primary"] is not None:
-                if now - g["t0"] <= TOUCH_MULTI_MS and g["moved"] < TOUCH_SLOP:
-                    self._abort_for_gesture()
-                    g["mode"] = "multi"
-                # (si llega tarde, el segundo dedo se ignora y se sigue dibujando con el primero)
-            elif len(ev.points()) >= 2:  # varios dedos a la vez desde el principio
-                g["mode"] = "multi"
-            if g["mode"] == "one" and g["primary"] is not None:
-                prim = next((pt for pt in ev.points() if pt.id() == g["primary"]), None)
-                if prim is not None and prim.state() == QEventPoint.State.Released:
-                    self._pointer_release(QPointF(prim.position()), now, mods)
-                    g["primary"] = -1  # ya soltado
-                elif prim is not None and prim.state() == QEventPoint.State.Updated:
-                    # Windows a veces informa el tamaño del contacto un instante después de empezar:
-                    # lo dibujado hasta ahora se descarta y se borra desde el inicio.
-                    size = self._contact_size(prim) if not g["palm"] and now - g["t0"] <= PALM_LATE_MS else 0.0
-                    if size >= PALM_SIZE:
-                        g["palm"] = True
-                        self._abort_for_gesture()
-                        self._pointer_press(g["start"].get(g["primary"], QPointF(prim.position())), now,
-                                            eraser=True, eraser_size=self._palm_size(size))
-                    self._pointer_move(QPointF(prim.position()), now, mods)
-        if g["mode"] == "multi" and self.zoom_active and len(down) >= 2:
-            self._touch_pinch(g, down)
-
-        if t == QEvent.Type.TouchEnd:
-            # (mientras se escribe, durante un recorte o si los dedos cambiaron el zoom, un toque
-            # con dos o tres dedos no deshace ni rehace)
-            if g["mode"] == "multi" and g["moved"] < TOUCH_SLOP and now - g["t0"] <= TOUCH_TAP_MS \
-                    and not g["typing"] and self._text is None and not self.crop_active \
-                    and not g.get("pinched"):
-                if g["fingers"] == 2:
-                    self.ctrl.undo()  # toque con dos dedos: deshacer
-                elif g["fingers"] >= 3:
-                    self.ctrl.redo()  # toque con tres dedos: rehacer
-            elif g["mode"] == "one" and g["primary"] not in (None, -1):
-                self._pointer_release(g["cur"].get(g["primary"], QPointF()), now, mods)
-            self._touch = None
-            self._touch_active = False
-        ev.accept()
-
-    def _contact_size(self, pt) -> float:
-        """Ancho del contacto (px lógicos): el que da Qt o, en Windows, el que informa el sistema."""
-        d = pt.ellipseDiameters()
-        return max(d.width(), d.height(), self.ctrl.touch_contact_size() / (self.devicePixelRatioF() or 1.0))
-
-    def _palm_size(self, size: float) -> float:
-        """Goma de la palma: del tamaño del contacto (sin cambiar el tamaño elegido para la goma)."""
-        return min(250.0, max(size, float(self.ctrl.size_for(Tool.ERASER))))
