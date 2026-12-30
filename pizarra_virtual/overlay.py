@@ -23,14 +23,13 @@ guían los trazos (ver ``instruments``).
 """
 from __future__ import annotations
 
-import dataclasses
 import math
 import random
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QEventPoint, QFont, QGuiApplication, QInputDevice, QPainter, QPen,
+    QColor, QEventPoint, QFont, QInputDevice, QPainter, QPen,
     QPointingDevice,
 )
 from PySide6.QtWidgets import QWidget
@@ -38,7 +37,7 @@ from PySide6.QtWidgets import QWidget
 from . import render, shape_recognition, winutil
 from .forward import forward
 from .items import (
-    CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, transformed,
+    CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem,
 )
 from .overlay_canvas import Canvas
 from .overlay_crop import Cropper
@@ -47,6 +46,7 @@ from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
 from .overlay_part import new_image, now_ms
 from .overlay_selection import Selector
+from .overlay_text import TextEditor
 from .overlay_zoom import Zoom
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
 
@@ -71,9 +71,6 @@ _PEN_SMOOTHING_TABLET = 0.65
 
 COVER_MIN = 8                     # lado mínimo (px) de una zona tapada; menos es un clic
 WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
-CARET_BLINK_MS = 530
-
-
 class Overlay(QWidget):
     # Lo que vive en las partes (se usa con el mismo nombre)
     show_key = forward("effects")
@@ -164,6 +161,20 @@ class Overlay(QWidget):
     _painter = forward("surface")
     _clear_layer = forward("surface")
     _composite_layer = forward("surface")
+    text_in_progress = forward("text_editor")
+    editing_text = forward("text_editor")
+    text_at = forward("text_editor")
+    restyle_text = forward("text_editor")
+    text_key = forward("text_editor")
+    _text = forward("text_editor")
+    _caret = forward("text_editor")
+    _edit_uid = forward("text_editor")
+    _edit_orig = forward("text_editor")
+    _text_drag = forward("text_editor")
+    _caret_on = forward("text_editor")
+    _caret_timer = forward("text_editor")
+    _open_text = forward("text_editor")
+    _render_text_preview = forward("text_editor")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -191,14 +202,8 @@ class Overlay(QWidget):
         # Elemento en curso
         self._stroke: StrokeItem | None = None
         self._shape: ShapeItem | None = None
-        self._text: TextItem | None = None
-        self._caret = 0  # posición del cursor dentro del texto en edición
-        self._edit_uid: str | None = None  # uid del texto ya escrito que se está editando
-        self._edit_orig: TextItem | None = None
-        self._edit_erasers: list = []
         self._wheel_acc = 0  # rueda acumulada (alta resolución) hasta una muesca
         self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
-        self._text_drag: tuple[QPointF, float, float] | None = None  # (inicio, x, y) al arrastrar un texto
         self._state: render.StrokeState | None = None
         self._tablet_active = False
         self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
@@ -216,12 +221,6 @@ class Overlay(QWidget):
         self._press = 0.5
         self._travel = 0.0
 
-        # Texto: cursor parpadeante
-        self._caret_on = True
-        self._caret_timer = QTimer(self)
-        self._caret_timer.setInterval(CARET_BLINK_MS)
-        self._caret_timer.timeout.connect(self._blink_caret)
-
         # Zona tapada en curso (herramienta «Tapar zona»)
         self._cover_from: QPointF | None = None
         self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
@@ -237,6 +236,7 @@ class Overlay(QWidget):
         self.geometry_kit = InstrumentHost(self)
         self.selector = Selector(self)
         self.surface = Canvas(self)
+        self.text_editor = TextEditor(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -696,15 +696,6 @@ class Overlay(QWidget):
             self.update()
         self._state = None
 
-    def text_in_progress(self):
-        """Lo que quedaría en el historial si el texto que se está escribiendo terminara ahora (o None)."""
-        if self._text is None:
-            return None
-        item = dataclasses.replace(self._text)
-        if self._edit_uid is not None:
-            return TextEditItem(self._edit_uid, item) if item != self._edit_orig else None
-        return item if item.text.strip() else None
-
     def cover_at(self, pos: QPointF) -> CoverItem | None:
         """La zona tapada visible (la de más arriba) bajo un punto, o None."""
         for _idx, item, later in reversed(self.selectable_items()):
@@ -748,142 +739,6 @@ class Overlay(QWidget):
         """Se está trazando algo con el ratón, el dedo o la pluma (sin contar un texto abierto)."""
         return (self._stroke is not None or self._shape is not None or self._cover_from is not None
                 or self._inst is not None)
-
-    # ------------------------------------------------------------------ texto
-
-    @property
-    def editing_text(self) -> TextItem | None:
-        return self._text
-
-    def text_at(self, pos: QPointF) -> TextItem | None:
-        """El texto ya escrito (el de más arriba) cuya tinta visible está bajo un punto, o None.
-
-        Solo cuenta lo que se ve: un texto borrado con la goma o con «Borrar todo» no se abre.
-        """
-        items = self.ctrl.items_for(self.key)
-        for idx in range(len(items) - 1, -1, -1):
-            item = items[idx]
-            if not isinstance(item, TextItem) or not render.text_hit_rect(item).contains(pos):
-                continue
-            radius = max(6.0, item.size * 0.35)
-            if render.ink_near(item, render.erasers_after(items, idx), pos, radius):
-                return item
-        return None
-
-    def _open_text(self, item: TextItem, pos: QPointF) -> None:
-        """Abre un texto ya escrito para editarlo (el original se oculta mientras tanto)."""
-        c = self.ctrl
-        self._edit_uid = item.uid
-        self._edit_orig = item
-        items = self.ctrl.items_for(self.key)
-        idx = next(i for i, it in enumerate(items) if isinstance(it, TextItem) and it.uid == item.uid)
-        # La vista previa respeta la goma aplicada después (lo borrado sigue borrado al editar).
-        self._edit_erasers = render.erasers_after(items, idx) or []
-        self._text = dataclasses.replace(item)
-        self._caret = render.text_index_at(self._text, pos)
-        self._text_drag = (QPointF(pos), item.x, item.y)
-        self._caret_on = True
-        self._caret_timer.start()
-        c.adopt_text_style(item)
-        self.rebuild()  # sin el original; el texto en edición se dibuja en la capa
-        c.begin_text_edit(self)
-
-    def _render_text_preview(self) -> None:
-        if self._text is None:
-            return
-        old = QRectF(self._layer_rect)
-        self._clear_layer()
-        p = self._painter(self.layer)
-        render.draw_text(p, self._text)
-        if self._edit_uid is not None:
-            # Lo borrado sigue borrado (también si se arrastra el texto: se mueve con él)
-            orig = self._edit_orig
-            dx, dy = self._text.x - orig.x, self._text.y - orig.y
-            erasers = list(getattr(orig, "mask", [])) + list(self._edit_erasers)
-            if dx or dy:
-                erasers = [transformed(e, dx, dy) for e in erasers]
-            render.apply_erasers(p, erasers)
-        p.end()
-        self._layer_rect = render.item_rect(self._text)
-        self.update(self._view_rect(old.united(self._layer_rect)))
-
-    def _blink_caret(self) -> None:
-        self._caret_on = not self._caret_on
-        if self._text is not None:
-            self.update(self._view_rect(render.item_rect(self._text)))
-
-    def restyle_text(self, rgba, size: float, bold: bool, opacity: float | None = None) -> None:
-        """Aplica color, tamaño, negrita y opacidad al texto que se está escribiendo."""
-        if self._text is None:
-            return
-        self._text.size, self._text.bold = size, bold
-        if not isinstance(self._text, NoteItem):  # la nota conserva su letra oscura y es opaca
-            self._text.rgba = tuple(rgba)
-            if opacity is not None:
-                self._text.opacity = opacity
-        self._render_text_preview()
-
-    def text_key(self, ev) -> None:
-        """Teclas mientras se escribe un texto (las envía el controlador)."""
-        item = self._text
-        if item is None:
-            return
-        key, mods = ev.key(), ev.modifiers()
-        # AltGr (@, #, €, [, \ … en teclados españoles) llega en Windows como Ctrl+Alt: no es un atajo
-        typed = ev.text()
-        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
-        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
-        # (una letra igual a la de la tecla con Ctrl+Alt no es AltGr: es un atajo, p. ej. Ctrl+Alt+V)
-        plain_letter = Qt.Key.Key_A <= key <= Qt.Key.Key_Z and typed.upper() == chr(key)
-        alt_gr = alt and ctrl and bool(typed) and typed.isprintable() and not plain_letter
-        ctrl_down = ctrl and not alt_gr
-        text, caret = item.text, max(0, min(len(item.text), self._caret))
-        if key == Qt.Key.Key_Escape or (ctrl_down and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
-            self.finish_current()
-            return
-
-        def insert(s: str) -> None:
-            nonlocal text, caret
-            s = s[:max(0, render.MAX_TEXT_CHARS - len(text))]
-            text = text[:caret] + s + text[caret:]
-            caret += len(s)
-
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            insert("\n")
-        elif key == Qt.Key.Key_Backspace:
-            if caret > 0:
-                text, caret = text[:caret - 1] + text[caret:], caret - 1
-        elif key == Qt.Key.Key_Delete:
-            text = text[:caret] + text[caret + 1:]
-        elif key == Qt.Key.Key_Left:
-            caret = max(0, caret - 1)
-        elif key == Qt.Key.Key_Right:
-            caret = min(len(text), caret + 1)
-        elif key in (Qt.Key.Key_Home, Qt.Key.Key_End):
-            line, _ = render.text_line_col(text, caret)
-            if ctrl_down:
-                caret = 0 if key == Qt.Key.Key_Home else len(text)
-            else:
-                caret = render.text_index(text, line, 0 if key == Qt.Key.Key_Home else 10 ** 9)
-        elif key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
-            a, _b = render.text_caret(item, caret)
-            line, _ = render.text_line_col(text, caret)
-            fm_line = render.text_box(dataclasses.replace(item, text="x")).height()
-            target = line + (-1 if key == Qt.Key.Key_Up else 1)
-            if 0 <= target <= text.count("\n"):
-                caret = render.text_index_at(item, QPointF(a.x() - 1, item.y + (target + 0.5) * fm_line))
-        elif key == Qt.Key.Key_Tab:
-            insert("    ")
-        elif ctrl_down and key == Qt.Key.Key_V:
-            insert(render.pasteable_text(QGuiApplication.clipboard().text(), len(text)))
-        else:
-            txt = ev.text()
-            if not txt or ctrl_down or not txt.isprintable() or (alt and not alt_gr):
-                return  # (Alt+letra es un atajo de menú, no se escribe)
-            insert(txt)
-        item.text, self._caret = text, caret
-        self._caret_on = True
-        self._render_text_preview()
 
     # ------------------------------------------------------------------ eventos de entrada
 
