@@ -299,7 +299,7 @@ def test_right_click_while_moving_a_selection_puts_it_back_without_panning(ctrl)
 
 
 def test_checkpoint_survives_resolving_edited_items():
-    from pizarra_virtual.overlay import _same_item
+    from pizarra_virtual.overlay_canvas import _same_item
 
     a = _stroke(0, 0)
     b = transformed(a, 5, 5)

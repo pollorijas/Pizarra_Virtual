@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
-    QColor, QEventPoint, QFont, QGuiApplication, QImage, QInputDevice, QPainter, QPen,
+    QColor, QEventPoint, QFont, QGuiApplication, QInputDevice, QPainter, QPen,
     QPointingDevice,
 )
 from PySide6.QtWidgets import QWidget
@@ -40,11 +40,12 @@ from .forward import forward
 from .items import (
     CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem, transformed,
 )
+from .overlay_canvas import Canvas
 from .overlay_crop import Cropper
 from .overlay_curtain import Curtain
 from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
-from .overlay_part import TRANSPARENT, new_image, now_ms
+from .overlay_part import new_image, now_ms
 from .overlay_selection import Selector
 from .overlay_zoom import Zoom
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
@@ -62,9 +63,6 @@ TOUCH_TAP_MS = 500      # duración máxima de un toque con dos o tres dedos
 PALM_SIZE = 70          # px: un contacto más ancho es la palma (o el canto de la mano) → goma
 PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma llegue tarde
 TOUCH_MOUSE_ECHO_MS = 400  # el ratón que Windows simula de un toque llega justo después de él
-CHECKPOINT_BEHIND = 24  # el punto de control del lienzo queda unos elementos antes del final...
-CHECKPOINT_MIN = 40     # ...y solo se usa con historiales largos
-
 ZOOM_STEP = 1.25
 
 # Estabilizador de la pluma: fracción del movimiento que se aplica en cada evento.
@@ -74,11 +72,6 @@ _PEN_SMOOTHING_TABLET = 0.65
 COVER_MIN = 8                     # lado mínimo (px) de una zona tapada; menos es un clic
 WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
 CARET_BLINK_MS = 530
-
-
-def _same_item(a, b) -> bool:
-    """¿Es el mismo elemento ya dibujado? (resolver el historial crea copias de lo editado)"""
-    return a is b or (type(a) is type(b) and a == b and getattr(a, "mask", None) == getattr(b, "mask", None))
 
 
 class Overlay(QWidget):
@@ -159,6 +152,18 @@ class Overlay(QWidget):
     _sel_drag = forward("selector")
     _sel_finish = forward("selector")
     _paint_selection = forward("selector")
+    canvas = forward("surface")
+    layer = forward("surface")
+    rebuild = forward("surface")
+    apply_item = forward("surface")
+    pattern_image = forward("surface")
+    _dpr = forward("surface")
+    _layer_rect = forward("surface")
+    _pattern_key = forward("surface")
+    _checkpoint = forward("surface")
+    _painter = forward("surface")
+    _clear_layer = forward("surface")
+    _composite_layer = forward("surface")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -183,13 +188,6 @@ class Overlay(QWidget):
         # Pantallas táctiles: un dedo dibuja; dos dedos a la vez deshacen (o mueven el zoom).
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
 
-        self.canvas = QImage()
-        self.layer = QImage()
-        self._dpr = 0.0
-        self._layer_rect = QRectF()
-        self._pattern_img: QImage | None = None
-        self._pattern_key = None
-
         # Elemento en curso
         self._stroke: StrokeItem | None = None
         self._shape: ShapeItem | None = None
@@ -202,7 +200,6 @@ class Overlay(QWidget):
         self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
         self._text_drag: tuple[QPointF, float, float] | None = None  # (inicio, x, y) al arrastrar un texto
         self._state: render.StrokeState | None = None
-        self._checkpoint: tuple[list, QImage] | None = None  # (elementos ya dibujados, lienzo)
         self._tablet_active = False
         self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
@@ -239,6 +236,7 @@ class Overlay(QWidget):
         self.zoom_view = Zoom(self)
         self.geometry_kit = InstrumentHost(self)
         self.selector = Selector(self)
+        self.surface = Canvas(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -342,90 +340,7 @@ class Overlay(QWidget):
         self.ctrl.refresh_cursor(self)
         self.update()
 
-    # ------------------------------------------------------------------ historial
-
-    def rebuild(self) -> None:
-        """Vuelve a dibujar el lienzo completo a partir del historial de la página actual."""
-        if self.canvas.isNull():
-            return
-        self._clear_layer()
-        hidden = set(self.selection) if self._sel_img is not None else set()
-        if self._edit_uid is not None:
-            hidden.add(self._edit_uid)
-        items = self.ctrl.items_for(self.key, exclude_uid=hidden)
-        # Punto de control: el lienzo con los primeros elementos ya dibujados. Si siguen siendo
-        # los mismos (deshacer, rehacer, editar algo reciente) solo se redibuja lo posterior.
-        start = 0
-        cp = self._checkpoint
-        if cp is not None and len(cp[0]) <= len(items) and all(_same_item(a, b) for a, b in zip(cp[0], items)):
-            p = QPainter(self.canvas)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-            p.drawImage(QPointF(0, 0), cp[1])
-            p.end()
-            start = len(cp[0])
-        else:
-            self.canvas.fill(TRANSPARENT)
-            cp = self._checkpoint = None
-        mark = len(items) - CHECKPOINT_BEHIND
-        if mark < CHECKPOINT_MIN or (cp is not None and mark - start < CHECKPOINT_BEHIND):
-            mark = -1  # pocos elementos, o el punto de control actual ya está cerca del final
-        for i in range(start, len(items)):
-            render.apply_item_to_canvas(self.canvas, self.layer, items[i])
-            if i + 1 == mark:
-                self._checkpoint = (items[:mark], self.canvas.copy())
-        if self._text is not None:  # el texto en edición se dibuja aparte, en la capa
-            self._render_text_preview()
-        self.update()
-
-    def apply_item(self, item, update: bool = True) -> None:
-        if self.canvas.isNull():
-            return
-        self._clear_layer()
-        render.apply_item_to_canvas(self.canvas, self.layer, item)
-        if update:
-            self.update()
-
     # ------------------------------------------------------------------ pintado
-
-    @staticmethod
-    def _painter(img: QImage) -> QPainter:
-        p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        return p
-
-    def _clear_layer(self) -> None:
-        if self._layer_rect.isEmpty() or self.layer.isNull():
-            self._layer_rect = QRectF()
-            return
-        p = QPainter(self.layer)
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-        p.fillRect(self._layer_rect.adjusted(-2, -2, 2, 2), TRANSPARENT)
-        p.end()
-        self._layer_rect = QRectF()
-
-    def _composite_layer(self, opacity: float) -> None:
-        if self._layer_rect.isEmpty():
-            return
-        p = QPainter(self.canvas)
-        p.setClipRect(self._layer_rect.adjusted(-2, -2, 2, 2))
-        p.setOpacity(max(0.0, min(1.0, opacity)))
-        p.drawImage(QPointF(0, 0), self.layer)
-        p.end()
-
-    def pattern_image(self) -> QImage | None:
-        """Pauta de la página actual, en caché (se regenera al cambiar de pauta, fondo o tamaño)."""
-        pattern, bg = self.ctrl.pattern, self.ctrl.background
-        if pattern == "none" or self.canvas.isNull():
-            return None
-        key = (pattern, bg, self.canvas.size().toTuple(), self._dpr)
-        if key != self._pattern_key:
-            img = new_image(self.canvas.size(), self._dpr)
-            p = QPainter(img)
-            render.draw_pattern(p, self.width(), self.height(), pattern, bg)
-            p.end()
-            self._pattern_img = img
-            self._pattern_key = key
-        return self._pattern_img
 
     def _draw_drawing(self, p: QPainter) -> None:
         p.drawImage(QPointF(0, 0), self.canvas)
