@@ -319,7 +319,7 @@ def test_a_destroyed_overlay_leaves_nothing_running(ctrl, qapp, monkeypatch):
     ov = Overlay(ctrl, qapp.primaryScreen(), "otra")
     parts = [v for v in vars(ov).values() if isinstance(v, OverlayPart)]
     timers = ov.findChildren(QTimer)
-    assert len(parts) >= 6 and timers
+    assert len(parts) == 12 and len(timers) == 2
     assert all(part.parent() is ov for part in parts)
     ov.start_zoom(QImage(ov.size(), QImage.Format.Format_RGB32), QPointF(50, 50))
     ov.deleteLater()

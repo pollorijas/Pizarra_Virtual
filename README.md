@@ -430,7 +430,13 @@ Pizarra_Virtual/
 │   ├── controller_tray.py        #   · icono junto al reloj y avisos
 │   ├── controller_help.py        #   · ayuda y manual
 │   ├── controller_part.py        #   · base común de esas partes
-│   ├── overlay.py                # Superposición por monitor: ratón, tableta, toques, texto y lienzo; reúne:
+│   ├── overlay.py                # Superposición por monitor: la ventana y lo que pinta; reúne estas partes:
+│   ├── overlay_pointer.py        #   · ratón, rueda y lápiz
+│   ├── overlay_touch.py          #   · dedos, gestos y palma
+│   ├── overlay_drawing.py        #   · lo que se está haciendo: empezar, seguir, confirmar o descartar
+│   ├── overlay_strokes.py        #   · puntos del trazo y grosor de la pluma
+│   ├── overlay_text.py           #   · escribir textos y notas
+│   ├── overlay_canvas.py         #   · imagen con lo dibujado y pauta
 │   ├── overlay_effects.py        #   · foco, resaltado del cursor y clics, teclas y láser
 │   ├── overlay_curtain.py        #   · cortina
 │   ├── overlay_zoom.py           #   · zoom y paso de coordenadas entre ventana y lienzo
