@@ -28,8 +28,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QEventPoint, QFont, QInputDevice, QPainter, QPen,
-    QPointingDevice,
+    QColor, QEventPoint, QFont, QPainter, QPen,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -42,6 +41,7 @@ from .overlay_drawing import CurrentItem
 from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
 from .overlay_part import new_image, now_ms
+from .overlay_pointer import Pointer
 from .overlay_selection import Selector
 from .overlay_strokes import StrokeEngine
 from .overlay_text import TextEditor
@@ -58,10 +58,6 @@ TOUCH_SLOP = 24         # px: más movimiento ya no es un «toque»
 TOUCH_TAP_MS = 500      # duración máxima de un toque con dos o tres dedos
 PALM_SIZE = 70          # px: un contacto más ancho es la palma (o el canto de la mano) → goma
 PALM_LATE_MS = 300      # hasta cuándo se acepta que el tamaño de la palma llegue tarde
-TOUCH_MOUSE_ECHO_MS = 400  # el ratón que Windows simula de un toque llega justo después de él
-ZOOM_STEP = 1.25
-
-WHEEL_NOTCH = 120                 # una muesca de rueda (Qt): un paso de zoom, tamaño u opacidad
 class Overlay(QWidget):
     # Lo que vive en las partes (se usa con el mismo nombre)
     show_key = forward("effects")
@@ -182,6 +178,11 @@ class Overlay(QWidget):
     _begin = forward("current_item")
     _move = forward("current_item")
     _release = forward("current_item")
+    _tablet_active = forward("pointer")
+    _tablet_btn = forward("pointer")
+    _pointer_press = forward("pointer")
+    _pointer_move = forward("pointer")
+    _pointer_release = forward("pointer")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -206,10 +207,6 @@ class Overlay(QWidget):
         # Pantallas táctiles: un dedo dibuja; dos dedos a la vez deshacen (o mueven el zoom).
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
 
-        self._wheel_acc = 0  # rueda acumulada (alta resolución) hasta una muesca
-        self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
-        self._tablet_active = False
-        self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
         self._touch: dict | None = None
         self._touch_blocked = False  # la pluma interrumpió el gesto: se ignora hasta levantar los dedos
@@ -224,6 +221,7 @@ class Overlay(QWidget):
         self.text_editor = TextEditor(self)
         self.stroke_engine = StrokeEngine(self)
         self.current_item = CurrentItem(self)
+        self.pointer = Pointer(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -401,204 +399,22 @@ class Overlay(QWidget):
 
     # ------------------------------------------------------------------ eventos de entrada
 
-    # Pulsar / arrastrar / soltar con el botón izquierdo, el dedo o el lápiz (sin presión)
-
-    def _pointer_press(self, view: QPointF, t: int, eraser: bool = False,
-                       eraser_size: float | None = None) -> None:
-        self._press_stamp = None
-        if self.crop_active:
-            self._crop_press(view)
-        elif self._curtain_hit(view) and not self.busy:
-            self._curtain_press(view)
-        elif not eraser and self._instrument_press(view, t):
-            pass
-        elif self.ctrl.tool == Tool.LASER and self.ctrl.drawing and not eraser:
-            self._laser_press(view)
-        elif self._pan_from is None:
-            self._begin(self.to_canvas(view), None, t, eraser=eraser, eraser_size=eraser_size)
-
-    def _pointer_move(self, view: QPointF, t: int, modifiers) -> None:
-        if self.crop_active:
-            self._crop_move(view)
-        elif self._curtain_drag is not None:
-            self._curtain_move(view)
-        elif self._inst is not None:
-            self._instrument_move(view, t, modifiers)
-        elif self._laser is not None:
-            self._laser_move(view)
-        else:
-            self._move(self.to_canvas(view), None, t, modifiers)
-
-    def _pointer_release(self, view: QPointF, t: int, modifiers) -> None:
-        self._press_stamp = None
-        if self.crop_active:
-            self._crop_release(view)
-        elif self._curtain_drag is not None:
-            self._curtain_drag = None
-        elif self._inst is not None:
-            self._instrument_release(view, t, modifiers)
-        elif self._laser is not None:
-            self._laser_release()
-        else:
-            self._release(self.to_canvas(view), None, t, modifiers)
-
-    def _mouse_from_touch(self, e) -> bool:
-        """Ratón que Windows o Qt simulan a partir de un toque ya atendido como toque: se ignora
-        (si no, al levantar el dedo quedaría un punto suelto con la herramienta actual)."""
-        return (e.source() != Qt.MouseEventSource.MouseEventNotSynthesized
-                and now_ms() - self._last_touch_ms < TOUCH_MOUSE_ECHO_MS)
+    # (Qt solo llama a estos métodos si están en la propia ventana)
 
     def mousePressEvent(self, e):  # noqa: N802
-        if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
-            return
-        btn = e.button()
-        view = e.position()
-        if btn == Qt.MouseButton.LeftButton:
-            self._pointer_press(view, e.timestamp())
-        elif self.crop_active:
-            if btn == Qt.MouseButton.RightButton:
-                self.ctrl.crop_finished(self, None)
-        elif btn == Qt.MouseButton.RightButton and self.drawing_busy:
-            self.cancel_current()
-        elif btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self._sel_mode is not None:
-            self._cancel_sel_drag()  # moviendo la selección: vuelve a su sitio (no mueve la vista)
-        elif btn == Qt.MouseButton.RightButton and self._text is not None and not self.zoom_active:
-            # Clic derecho con un texto abierto: un texto ya escrito vuelve a como estaba (descarta
-            # los cambios); uno nuevo se termina, no se pierde. (Con zoom, mueve la vista.)
-            if self._edit_uid is not None:
-                self.cancel_current()
-            else:
-                self.finish_current()
-        elif btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self.zoom_active:
-            self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.pointer.mouse_press(e)
 
     def mouseMoveEvent(self, e):  # noqa: N802
-        if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
-            return
-        view = e.position()
-        if self._pan_from is not None and not e.buttons() & (Qt.MouseButton.RightButton
-                                                             | Qt.MouseButton.MiddleButton):
-            self._end_pan()  # se soltó el botón sin que llegara el aviso (p. ej. con la pluma)
-        held = self._curtain_drag is not None or self._laser is not None or self._inst is not None
-        if self._pan_from is not None:
-            self._pan_to(view)
-        elif held and not e.buttons() & Qt.MouseButton.LeftButton:
-            # Se soltó el botón sin que llegara el aviso (foco, un diálogo del sistema...): la
-            # cortina, el instrumento o el láser no siguen pegados al cursor
-            self._pointer_release(view, e.timestamp(), e.modifiers())
-        elif self.crop_active or held or e.buttons() & Qt.MouseButton.LeftButton:
-            self._pointer_move(view, e.timestamp(), e.modifiers())
+        self.pointer.mouse_move(e)
 
     def mouseReleaseEvent(self, e):  # noqa: N802
-        btn = e.button()
-        if btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self._pan_from is not None \
-                and self._tablet_btn is None:
-            self._end_pan()  # (siempre, aunque se esté usando la pluma o el dedo a la vez)
-            return
-        if self._tablet_active or self._touch_active or self._mouse_from_touch(e):
-            return
-        if btn == Qt.MouseButton.LeftButton:
-            self._pointer_release(e.position(), e.timestamp(), e.modifiers())
+        self.pointer.mouse_release(e)
 
     def tabletEvent(self, e):  # noqa: N802
-        """Lápiz de tableta / Windows Ink: usa la presión real si el dispositivo la ofrece."""
-        dev = e.device()
-        has_pressure = bool(dev is not None and dev.capabilities() & QInputDevice.Capability.Pressure)
-        pressure = e.pressure() if has_pressure else None
-        if pressure is not None:
-            if e.type() == QEvent.Type.TabletRelease and pressure <= 0.0:
-                pressure = self._tablet_pressure  # al levantarla llega con 0: no adelgaza el final
-            else:
-                self._tablet_pressure = pressure
-        view = e.position()
-        pos = self.to_canvas(view)
-        t = e.type()
-        laser = self.ctrl.tool == Tool.LASER and self.ctrl.drawing
-        if t == QEvent.Type.TabletPress and e.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
-            # Botón lateral de la pluma: como el botón derecho del ratón (cancelar, mover el zoom)
-            self._tablet_active = True
-            self._tablet_btn = e.button()
-            if self.crop_active:
-                self.ctrl.crop_finished(self, None)
-            elif self.drawing_busy:
-                self.cancel_current()
-            elif self._sel_mode is not None:
-                self._cancel_sel_drag()
-            elif self._text is not None and not self.zoom_active:
-                # Igual que el clic derecho: un texto ya escrito vuelve a como estaba; uno nuevo
-                # se termina (no se pierde lo escrito).
-                if self._edit_uid is not None:
-                    self.cancel_current()
-                else:
-                    self.finish_current()
-            elif self.zoom_active:
-                self._pan_from = (QPointF(view), QPointF(self._zoom_tl))
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            e.accept()
-            return
-        if self._tablet_btn is not None:
-            if t == QEvent.Type.TabletMove and self._pan_from is not None:
-                self._pan_to(view)
-            elif t == QEvent.Type.TabletRelease:
-                self._tablet_btn = None
-                self._tablet_active = False
-                self._end_pan()
-            e.accept()
-            return
-        if self.crop_active:
-            if t == QEvent.Type.TabletPress:
-                self._tablet_active = True
-                self._crop_press(view)
-            elif t == QEvent.Type.TabletMove and self._tablet_active:
-                self._crop_move(view)
-            elif t == QEvent.Type.TabletRelease:
-                self._tablet_active = False
-                self._crop_release(view)
-            e.accept()
-            return
-        if t == QEvent.Type.TabletPress:
-            eraser = e.pointerType() == QPointingDevice.PointerType.Eraser
-            if self._touch is not None:
-                # La pluma llega con la mano apoyada: lo que empezó la mano (p. ej. una goma de
-                # palma) se descarta y los dedos se ignoran hasta levantarlos
-                g = self._touch
-                if g["mode"] == "one" and g["primary"] not in (None, -1):
-                    self._abort_for_gesture()
-                self._touch = None
-                self._touch_active = False
-                self._touch_blocked = True
-            self._tablet_active = True
-            if self._curtain_hit(view) and not self.busy:
-                self._curtain_press(view)
-            elif not eraser and self._instrument_press(view, e.timestamp()):
-                pass
-            elif laser and not eraser:
-                self._laser_press(view)
-            else:
-                self._begin(pos, pressure, e.timestamp(), eraser=eraser)
-        elif t == QEvent.Type.TabletMove:
-            if self._tablet_active:
-                if self._curtain_drag is not None:
-                    self._curtain_move(view)
-                elif self._inst is not None:
-                    self._instrument_move(view, e.timestamp(), e.modifiers())
-                elif self._laser is not None:
-                    self._laser_move(view)
-                else:
-                    self._move(pos, pressure, e.timestamp(), e.modifiers())
-        elif t == QEvent.Type.TabletRelease:
-            if self._tablet_active:
-                if self._curtain_drag is not None:
-                    self._curtain_drag = None
-                elif self._inst is not None:
-                    self._instrument_release(view, e.timestamp(), e.modifiers())
-                elif self._laser is not None:
-                    self._laser_release()
-                else:
-                    self._release(pos, pressure, e.timestamp(), e.modifiers())
-            self._tablet_active = False
-        e.accept()
+        self.pointer.tablet(e)
+
+    def wheelEvent(self, e):  # noqa: N802
+        self.pointer.wheel(e)
 
     # ------------------------------------------------------------------ pantalla táctil
 
@@ -727,40 +543,3 @@ class Overlay(QWidget):
     def _palm_size(self, size: float) -> float:
         """Goma de la palma: del tamaño del contacto (sin cambiar el tamaño elegido para la goma)."""
         return min(250.0, max(size, float(self.ctrl.size_for(Tool.ERASER))))
-
-    def wheelEvent(self, e):  # noqa: N802
-        # (horizontal también: con Alt, Qt entrega la rueda como horizontal)
-        d = e.angleDelta().y() or e.angleDelta().x()
-        if not d:
-            return
-        if self.crop_active:  # pantalla congelada: la rueda no cambia nada que no se ve
-            e.accept()
-            return
-        # Ruedas de alta resolución y touchpads mandan muchos pasos pequeños: un paso cada 120
-        # (una muesca de una rueda normal)
-        if (d > 0) != (self._wheel_acc > 0):
-            self._wheel_acc = 0
-        self._wheel_acc += d
-        if abs(self._wheel_acc) < WHEEL_NOTCH:
-            e.accept()
-            return
-        self._wheel_acc -= WHEEL_NOTCH if d > 0 else -WHEEL_NOTCH
-        step = 1 if d > 0 else -1
-        mods = e.modifiers()
-        inst = self.instrument_at(e.position())
-        if inst is not None and not self.busy and mods in (Qt.KeyboardModifier.NoModifier,
-                                                           Qt.KeyboardModifier.ShiftModifier):
-            # Rueda sobre un instrumento: lo gira 1° (con Mayús, 15°)
-            old = inst[0].bounds(self.ctrl.touch_scale)
-            inst[0].rotate_by(-step * (15 if mods & Qt.KeyboardModifier.ShiftModifier else 1))
-            self.update(self._view_rect(old.united(inst[0].bounds(self.ctrl.touch_scale))))
-        elif mods & Qt.KeyboardModifier.AltModifier and self.ctrl.spotlight:
-            self.ctrl.step_spotlight(step)
-        elif mods & Qt.KeyboardModifier.ShiftModifier:
-            self.ctrl.step_opacity(step)
-        elif self.zoom_active and not mods & Qt.KeyboardModifier.ControlModifier:
-            if not self.drawing_busy:  # (también con un texto abierto)
-                self.set_zoom(self._zoom * (ZOOM_STEP if step > 0 else 1 / ZOOM_STEP), e.position())
-        else:
-            self.ctrl.step_size(step)
-        e.accept()
