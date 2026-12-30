@@ -24,7 +24,6 @@ guían los trazos (ver ``instruments``).
 from __future__ import annotations
 
 import math
-import random
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
@@ -37,7 +36,7 @@ from PySide6.QtWidgets import QWidget
 from . import render, shape_recognition, winutil
 from .forward import forward
 from .items import (
-    CoverItem, DeleteItem, NoteItem, ShapeItem, StrokeItem, TextEditItem, TextItem,
+    CoverItem, DeleteItem, NoteItem, ShapeItem, TextEditItem, TextItem,
 )
 from .overlay_canvas import Canvas
 from .overlay_crop import Cropper
@@ -46,14 +45,13 @@ from .overlay_effects import Effects
 from .overlay_instruments import InstrumentHost
 from .overlay_part import new_image, now_ms
 from .overlay_selection import Selector
+from .overlay_strokes import StrokeEngine
 from .overlay_text import TextEditor
 from .overlay_zoom import Zoom
 from .tools import GUIDED_TOOLS, NOTE_TEXT_RGBA, RECOGNIZABLE_TOOLS, SHAPE_TOOLS, Tool
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import Controller
-
-_MIN_POINT_DISTANCE = 0.75
 
 _TOUCH_EVENTS = (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd, QEvent.Type.TouchCancel)
 # Gestos táctiles
@@ -175,6 +173,11 @@ class Overlay(QWidget):
     _caret_timer = forward("text_editor")
     _open_text = forward("text_editor")
     _render_text_preview = forward("text_editor")
+    _stroke = forward("stroke_engine")
+    _state = forward("stroke_engine")
+    _smooth = forward("stroke_engine")
+    _start_stroke = forward("stroke_engine")
+    _add_point = forward("stroke_engine")
     # ---- fin de los reenvíos
 
     def __init__(self, ctrl: "Controller", screen, key: str):
@@ -199,12 +202,9 @@ class Overlay(QWidget):
         # Pantallas táctiles: un dedo dibuja; dos dedos a la vez deshacen (o mueven el zoom).
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
 
-        # Elemento en curso
-        self._stroke: StrokeItem | None = None
         self._shape: ShapeItem | None = None
         self._wheel_acc = 0  # rueda acumulada (alta resolución) hasta una muesca
         self._tablet_pressure = 0.5  # última presión de la pluma (al levantarla llega con 0)
-        self._state: render.StrokeState | None = None
         self._tablet_active = False
         self._tablet_btn = None  # botón lateral de la pluma pulsado al apoyarla (no dibuja)
         self._touch_active = False  # gesto táctil en curso (el ratón simulado se ignora)
@@ -212,15 +212,6 @@ class Overlay(QWidget):
         self._touch_blocked = False  # la pluma interrumpió el gesto: se ignora hasta levantar los dedos
         self._press_stamp = None  # (sello puesto al pulsar, rehacer de antes): un gesto lo retira
         self._last_touch_ms = -1e9
-        self._last_pos = QPointF()
-        self._last_t = 0
-        # Estado de la pluma
-        self._smooth = QPointF()
-        self._speed_f = 1.0
-        self._dir_f = 0.85
-        self._press = 0.5
-        self._travel = 0.0
-
         # Zona tapada en curso (herramienta «Tapar zona»)
         self._cover_from: QPointF | None = None
         self._cover_hit: str | None = None  # uid de la zona tapada donde empezó el clic
@@ -237,6 +228,7 @@ class Overlay(QWidget):
         self.selector = Selector(self)
         self.surface = Canvas(self)
         self.text_editor = TextEditor(self)
+        self.stroke_engine = StrokeEngine(self)
         # ---- fin de las partes
 
         self.winId()  # crea la ventana nativa para poder asignarle la pantalla
@@ -482,75 +474,6 @@ class Overlay(QWidget):
                 self._guided = True
                 pos = self._guide(pos)
         self._start_stroke(tool, rgba, size, opacity, pos, pressure, t)
-
-    def _start_stroke(self, tool: Tool, rgba, size: float, opacity: float, pos: QPointF,
-                      pressure: float | None, t: int) -> None:
-        seed = random.getrandbits(31)
-        self._stroke = StrokeItem(tool, rgba, size, opacity, self.ctrl.brush_type, seed)
-        self._state = render.StrokeState(seed)
-        self._last_pos = QPointF(pos)
-        self._last_t = t
-        self._smooth = QPointF(pos)
-        self._speed_f = 1.0
-        self._dir_f = 0.85
-        self._press = pressure if pressure is not None else 0.5
-        self._travel = 0.0
-        self._add_point(pos, pressure, t, force=True)
-
-    def _pen_width(self, pos: QPointF, pressure: float | None, t: int) -> float:
-        """Grosor de la pluma: presión real o velocidad, dirección del plumín y afinado inicial."""
-        size = self._stroke.size
-        dx, dy = pos.x() - self._last_pos.x(), pos.y() - self._last_pos.y()
-        d = math.hypot(dx, dy)
-        self._travel += d
-        if d > 0.2:
-            theta = math.atan2(dy, dx)
-            target = (1.0 - render.PEN_DIRECTION_RANGE) + render.PEN_DIRECTION_RANGE * abs(
-                math.sin(theta - render.PEN_NIB_ANGLE))
-            self._dir_f += (target - self._dir_f) * 0.25
-        if pressure is not None:
-            self._press += (max(0.0, min(1.0, pressure)) - self._press) * 0.5
-            f = 0.2 + 0.8 * self._press ** 0.8
-        else:
-            # Sin sensor de presión se simula con la velocidad (en píxeles de la vista):
-            # despacio = trazo pleno, rápido = trazo más fino. Cambia de forma gradual.
-            dt = max(1, t - self._last_t)
-            v = d * self.zoom_factor / dt  # px/ms
-            target = 1.0 - 0.45 * min(1.0, v / 2.5)
-            self._speed_f += (target - self._speed_f) * 0.2
-            f = self._speed_f
-        taper = 0.35 + 0.65 * min(1.0, self._travel / render.pen_taper_length(size))
-        return max(0.5, size * f * self._dir_f * taper)
-
-    def _width_for(self, pos: QPointF, pressure: float | None, t: int) -> float:
-        item = self._stroke
-        if item.tool == Tool.PEN:
-            return self._pen_width(pos, pressure, t)
-        if pressure is not None and item.tool in (Tool.BRUSH, Tool.PENCIL, Tool.HIGHLIGHTER):
-            return max(0.5, item.size * (0.35 + 0.65 * max(0.0, min(1.0, pressure))))
-        return item.size
-
-    def _add_point(self, pos: QPointF, pressure: float | None, t: int, force: bool = False) -> None:
-        item = self._stroke
-        pts = item.points
-        min_d = _MIN_POINT_DISTANCE / self.zoom_factor
-        if not force and pts and math.hypot(pos.x() - pts[-1][0], pos.y() - pts[-1][1]) < min_d:
-            return
-        w = self._width_for(pos, pressure, t)
-        pts.append((pos.x(), pos.y(), w))
-        i = len(pts) - 1
-        rect = render.segment_rect(item, i)
-        if item.tool == Tool.ERASER:
-            p = self._painter(self.canvas)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
-        else:
-            p = self._painter(self.layer)
-            self._layer_rect = self._layer_rect.united(rect)
-        render.draw_segment(p, item, i, self._state)
-        p.end()
-        self._last_pos = QPointF(pos)
-        self._last_t = t
-        self.update(self._view_rect(rect))
 
     def _move(self, pos: QPointF, pressure: float | None, t: int, modifiers) -> None:
         if self._sel_mode is not None:
